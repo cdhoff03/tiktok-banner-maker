@@ -158,13 +158,16 @@ test('video tools fail to download: plain message', async ({ page }) => {
 })
 
 test('video tools retry after a failed download', async ({ page }) => {
-  await page.route(MB, r => r.abort())
+  const urls = []
+  await page.route(MB, r => { urls.push(r.request().url()); return r.abort() })
   await page.setInputFiles('#pick', DIR + 'clip.mp4')
   await expect(page.locator('#status')).toHaveText(`clip.mp4: ${TOOLS}`)
   await page.unroute(MB)
-  await page.setInputFiles('#pick', []) // the same file again would not fire a change
-  await page.setInputFiles('#pick', DIR + 'clip.mp4')
+  await page.route(MB, r => { urls.push(r.request().url()); return r.continue() })
+  await page.setInputFiles('#pick', DIR + 'clip.mp4') // the same file again: the failure must clear the picker
   await expect(page.locator('#status')).toContainText('clip.mp4: drag the video')
+  expect(urls[0]).not.toContain('retry=')
+  expect(urls[1]).toContain('?retry=')
 })
 
 test('cut-off faststart download says damaged', async ({ page }) => {

@@ -196,3 +196,18 @@ test("trim drag released during export doesn't restart the player", async ({ pag
   expect(await x()).toBe(before)
   await expect(page.locator('#status')).toContainText('Making video')
 })
+
+test('a drag started before the export does not move the selection during it', async ({ page }) => {
+  await load(page, 'long.gif')
+  await page.locator('#trim-end').scrollIntoViewIfNeeded()
+  const b = await page.locator('#trim-end').boundingBox(), y = b.y + b.height / 2
+  await page.mouse.move(b.x + b.width / 2, y); await page.mouse.down()
+  await page.evaluate(() => document.getElementById('export').click()) // export while the handle is held
+  await expect(page.locator('#export')).toBeDisabled()
+  const before = await label(page).textContent()
+  await page.mouse.move(b.x + b.width / 2 - 80, y)
+  await page.waitForTimeout(200)
+  await expect(label(page)).toHaveText(before)
+  await page.mouse.up()
+  await page.locator('#download:not([hidden])').waitFor()
+})

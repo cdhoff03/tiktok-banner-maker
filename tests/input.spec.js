@@ -151,14 +151,19 @@ const OK = { 'access-control-allow-origin': '*' }
 
 // A fetch for https://stream.test/** whose body the test feeds by hand (Playwright's fulfill can't trickle bytes
 // and always sets content-length). Needs a reload after install so the init script runs.
-async function streamStub(page, { clock = false } = {}) {
+async function streamStub(page, { clock = false, holdHeaders = false } = {}) {
   if (clock) await page.clock.install()
-  await page.addInitScript(() => {
-    const real = fetch
-    window.fetch = (u, o) => String(u).startsWith('https://stream.test/')
-      ? Promise.resolve(new Response(new ReadableStream({ start: c => { window.__ctl = c } }), { headers: { 'content-type': 'image/gif' } }))
-      : real(u, o)
-  })
+  await page.addInitScript(hold => {
+    const real = fetch, abort = () => new DOMException('Aborted', 'AbortError')
+    window.fetch = (u, o) => !String(u).startsWith('https://stream.test/') ? real(u, o) : new Promise((resolve, reject) => {
+      if (o?.signal?.aborted) return reject(abort())
+      o?.signal?.addEventListener('abort', () => reject(abort())) // no-op once the headers are in
+      const respond = () => resolve(new Response(new ReadableStream({
+        start: c => { window.__ctl = c; o?.signal?.addEventListener('abort', () => c.error(abort())) }
+      }), { headers: { 'content-type': 'image/gif' } }))
+      if (hold) window.__respond = respond; else respond()
+    })
+  }, holdHeaders)
   await page.reload()
 }
 const feed = (page, n) => page.evaluate(n => __ctl.enqueue(new Uint8Array(n)), n)
@@ -195,6 +200,30 @@ test('slow but steady link is not cut off', async ({ page }) => {
   await expect(status(page)).toContainText('slow.gif')
   await expect(page.locator('#work')).toBeVisible()
 })
+test('link that stalls after the first chunk times out', async ({ page }) => {
+  await streamStub(page, { clock: true })
+  await page.fill('#link', 'https://stream.test/stall.gif')
+  await page.click('#load-link')
+  await page.clock.runFor(15_000)
+  await feed(page, 100)
+  await page.clock.runFor(15_000)
+  await feed(page, 100)
+  await page.clock.runFor(20_000) // nothing more
+  await expect(status(page)).toHaveText('That link stopped responding. Try again, or download the file and drop it here instead.')
+  await expect(page.locator('#load-link')).toBeEnabled()
+  await expect(page.locator('#link')).toBeEnabled()
+})
+test('headers at 19 s and the first byte at 21 s is not cut off', async ({ page }) => {
+  await streamStub(page, { clock: true, holdHeaders: true })
+  await page.fill('#link', 'https://stream.test/late.gif')
+  await page.click('#load-link')
+  await page.clock.runFor(19_000)
+  await page.evaluate(() => __respond())
+  await page.clock.runFor(2_000)
+  await page.evaluate(b => { __ctl.enqueue(new Uint8Array(b)); __ctl.close() }, [...readFileSync(DIR + 'red.gif')])
+  await expect(status(page)).toContainText('late.gif')
+  await expect(page.locator('#work')).toBeVisible()
+})
 test('fetch shows progress in MB', async ({ page }) => {
   await streamStub(page)
   await page.fill('#link', 'https://stream.test/p.gif')
@@ -207,7 +236,7 @@ test('streamed download over 100 MB is refused', async ({ page }) => {
   await streamStub(page)
   await page.fill('#link', 'https://stream.test/big.gif')
   await page.click('#load-link')
-  for (let i = 0; i < 101; i++) await feed(page, 1024 * 1024 + (i ? 0 : 1))
+  for (let i = 0; i < 101; i++) await feed(page, 1024 * 1024 + (i ? 0 : 1)).catch(() => {}) // the refusal aborts the fetch, which now errors the stream
   await expect(status(page)).toHaveText('That file is over 100 MB. Download it and drop it here instead.')
   await expect(page.locator('#load-link')).toBeEnabled()
 })
@@ -219,6 +248,23 @@ test('Enter in the link box loads', async ({ page }) => {
 test('dragging a link from another tab loads it', async ({ page }) => {
   await dropLink(page, GIPHY)
   await expect(status(page)).toContainText('3o7aCSPqXE5C6T8tBC.gif')
+})
+test('a dropped image file with a link uses the link', async ({ page }) => {
+  await page.evaluate(() => {
+    const dt = new DataTransfer()
+    dt.items.add(new File([new Uint8Array(8)], 'x.png', { type: 'image/png' }))
+    dt.setData('text/uri-list', 'https://giphy.com/gifs/x-3o7aCSPqXE5C6T8tBC')
+    document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+  })
+  await expect(status(page)).toContainText('3o7aCSPqXE5C6T8tBC.gif')
+})
+test('a dropped image file alone is refused', async ({ page }) => {
+  await page.evaluate(() => {
+    const dt = new DataTransfer()
+    dt.items.add(new File([new Uint8Array(8)], 'x.png', { type: 'image/png' }))
+    document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+  })
+  await expect(status(page)).toHaveText('x.png: Choose a GIF or a video.')
 })
 test('dragged plain text link loads', async ({ page }) => {
   await dropLink(page, GIPHY, 'text/plain')

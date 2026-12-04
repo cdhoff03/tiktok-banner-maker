@@ -181,7 +181,8 @@ const UNSUPPORTED = "This video's format isn't supported in this browser. Try Sa
 // longer than this (long keyframe gaps) is decoded again per slice. Raise it if reverse previews stutter.
 const SLICE = 16
 let mediabunny
-const loadMediabunny = () => mediabunny ??= import('https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm').catch(e => { mediabunny = null; throw e })
+let tries = 0 // a retry gets its own URL, since some engines cache a failed module fetch
+const loadMediabunny = () => mediabunny ??= import(`https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm${tries++ ? `?retry=${tries}` : ''}`).catch(e => { mediabunny = null; throw e })
 const DAMAGED = 'This video is damaged or incomplete. Try another file.'
 
 async function openVideo(blob, name) {
@@ -483,7 +484,7 @@ editor.onpointerdown = e => {
   try { editor.setPointerCapture(e.pointerId) } catch {} // pointer may already be gone
 }
 editor.onpointermove = e => {
-  if (drag?.id !== e.pointerId) return
+  if (exporting || drag?.id !== e.pointerId) return
   const k = OUT_W / editor.clientWidth // screen px -> output px
   move((e.clientX - drag.x) * k, (e.clientY - drag.y) * k)
   drag = { ...drag, x: e.clientX, y: e.clientY }
@@ -555,7 +556,7 @@ for (const [id, moved] of [['trim-start', 'start'], ['trim-end', 'end'], ['trim-
     try { el.setPointerCapture(e.pointerId) } catch {}
   }
   el.onpointermove = e => {
-    if (tdrag?.id !== e.pointerId) return
+    if (exporting || tdrag?.id !== e.pointerId) return
     const r = $('trim').getBoundingClientRect(), [lo, hi] = bounds(), k = (hi - lo) / r.width
     if (moved === 'both') {
       const dt = (e.clientX - tdrag.x) * k
@@ -590,10 +591,10 @@ $('where').onchange = $('where').onpointerup = $('where').onpointercancel = $('w
   if (!exporting && player?.signal.aborted) play() // only if Where paused it, so one release restarts once
 }
 // A hidden tab stops decoding; export has its own loop and is never paused.
-document.onvisibilitychange = () => {
+document.addEventListener('visibilitychange', () => {
   if (exporting) return
   if (document.hidden) { player?.abort(); previewer?.abort() } else if (!tdrag) play()
-}
+})
 for (const b of document.querySelectorAll('[data-speed]')) b.onclick = () => {
   if (exporting) return
   hideResult(); state.speed = +b.dataset.speed; updateTrim(); play()
@@ -619,6 +620,7 @@ async function loadBlob(blob, name) {
   } catch (e) {
     console.error(e)
     status(`${name}: ${e.message}`)
+    $('pick').value = '' // so choosing the same file again fires change
   } finally {
     lock(false)
   }
@@ -643,6 +645,7 @@ async function loadLink(text) {
     let res
     kick()
     try { res = await fetch(r.url, { signal: ctl.signal }) } catch { return failed() }
+    kick() // headers are in; the body gets its own 20 s
     if (!res.ok || !res.body) { ctl.abort(); return status(`That link didn't work (error ${res.status}). Check it, or download the file and drop it here instead.`) }
     if (+res.headers.get('content-length') > MAX_LINK) return tooBig()
     const chunks = []; let n = 0, shown = 0
@@ -680,9 +683,11 @@ addEventListener('drop', e => {
   e.preventDefault(); depth = 0; setDrag(false)
   if (exporting) return
   const dt = e.dataTransfer, f = dt?.files[0]
-  if (f) return loadBlob(f, f.name)
   // a link dragged from another tab or page
   const text = (dt?.getData('text/uri-list').split(/\r?\n/).find(l => l && !l.startsWith('#')) || dt?.getData('text/plain') || '').trim()
+  // a still image dragged out of a web page comes with its page's link: the link has the animation
+  const usable = f && (f.type === 'image/gif' || f.type.startsWith('video/') || !f.type.startsWith('image/'))
+  if (f && (usable || !/^https?:\/\//i.test(text))) return loadBlob(f, f.name)
   if (/^https?:\/\//i.test(text)) loadLink(text)
 })
 addEventListener('paste', e => {
