@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { DIR } from './fixtures.js'
-import { load } from './helpers.js'
+import { load, px } from './helpers.js'
 
 const label = page => page.locator('#trim-label')
 test.beforeEach(async ({ page }) => { await page.goto('/') })
@@ -74,4 +74,125 @@ test('a video that opens but will not decode says so', async ({ page }) => {
   await load(page, 'cut.mp4')
   await expect(page.locator('#status')).toHaveText('cut.mp4: This video is damaged or incomplete. Try another file.', { timeout: 10000 })
   expect(errs).toEqual([])
+})
+
+// --- trim / playback polish ---
+const box = (page, sel) => page.locator(sel).boundingBox()
+const drag = async (page, x, y, dx) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx / 2, y); await page.mouse.move(x + dx, y) }
+const canvasData = page => page.locator('#editor').evaluate(c => c.toDataURL())
+
+test('short selection body can be dragged', async ({ page }) => {
+  await load(page, 'long.gif')
+  await page.locator('#trim-end').focus()
+  for (let i = 0; i < 7; i++) await page.keyboard.press('Shift+ArrowLeft')
+  await expect(label(page)).toContainText('0.0s – 1.0s (1.0s)')
+  const b = await box(page, '#trim-sel')
+  await drag(page, b.x + b.width / 2, b.y + b.height / 2, 60)
+  await page.mouse.up()
+  const t = await label(page).textContent()
+  expect(t).toMatch(/\(1\.0s\)$/)
+  expect(t).not.toMatch(/^0\.0s/)
+})
+
+test('handles at the bar ends are still grabbable', async ({ page }) => {
+  await load(page, 'long.gif')
+  await page.locator('#trim-end').scrollIntoViewIfNeeded()
+  const s = await box(page, '#trim-start'), e = await box(page, '#trim-end'), y = s.y + s.height / 2
+  await drag(page, e.x + e.width + 6, y, -60); await page.mouse.up()
+  expect(await label(page).textContent()).toMatch(/^0\.0s – [0-7]\./)
+  await drag(page, s.x - 6, y, 40); await page.mouse.up()
+  expect(await label(page).textContent()).not.toMatch(/^0\.0s/)
+})
+
+test("hit area doesn't steal taps above or below the bar", async ({ page }) => {
+  await load(page, 'long.gif')
+  await page.locator('#trim-end').scrollIntoViewIfNeeded()
+  const bar = await box(page, '#trim'), e = await box(page, '#trim-end')
+  for (const y of [bar.y - 6, bar.y + bar.height + 6]) {
+    await drag(page, e.x + e.width / 2, y, -60); await page.mouse.up()
+    await expect(label(page)).toContainText('0.0s – 8.0s')
+  }
+})
+
+test('end-handle drag previews a frame inside the selection', async ({ page }) => {
+  await load(page, 'ramp.gif')
+  await page.locator('#trim-end').focus()
+  for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowLeft')
+  await expect(label(page)).toContainText('0.0s – 0.5s')
+  const e = await box(page, '#trim-end'), y = e.y + e.height / 2
+  await page.mouse.move(e.x + e.width / 2, y); await page.mouse.down()
+  await page.mouse.move(e.x + e.width / 2 + 3, y); await page.mouse.move(e.x + e.width / 2, y)
+  await expect.poll(async () => (await px(page, '#editor', 0.5, 0.5))[0], { timeout: 3000 }).toBeLessThan(108)
+  expect(Math.abs((await px(page, '#editor', 0.5, 0.5))[0] - 100)).toBeLessThanOrEqual(8)
+  await page.mouse.up()
+})
+
+test('second pointer on the trim bar is ignored', async ({ page }) => {
+  await load(page, 'long.gif')
+  await page.evaluate(() => {
+    const ev = (id, type, pointerId, clientX) => document.getElementById(id).dispatchEvent(new PointerEvent(type, { pointerId, clientX, clientY: 0, bubbles: true }))
+    const s = document.getElementById('trim-start').getBoundingClientRect().x, e = document.getElementById('trim-end').getBoundingClientRect().x
+    ev('trim-end', 'pointerdown', 1, e)
+    ev('trim-start', 'pointerdown', 2, s)
+    ev('trim-start', 'pointermove', 2, s + 80)
+    ev('trim-start', 'pointerup', 2, s + 80)
+    ev('trim-end', 'pointermove', 1, e - 80)
+  })
+  const t = await label(page).textContent()
+  expect(t).toMatch(/^0\.0s – [0-7]\./)
+})
+
+test('releasing Where off the slider at its starting value restarts playback', async ({ page }) => {
+  await load(page, 'seventy.gif')
+  await page.locator('#where').scrollIntoViewIfNeeded()
+  const b = await box(page, '#where'), y = b.y + b.height / 2, x0 = b.x + 8
+  await page.mouse.move(x0, y); await page.mouse.down()
+  await page.mouse.move(x0 + 80, y); await page.mouse.move(x0, y); await page.mouse.move(x0, y + 150)
+  await page.mouse.up()
+  const x = async () => (await page.locator('#trim-playhead').boundingBox()).x
+  const before = await x()
+  await page.waitForTimeout(2500)
+  expect(await x()).toBeGreaterThan(before)
+})
+
+test('hidden tab pauses preview; export unaffected', async ({ page }) => {
+  const vis = hidden => page.evaluate(h => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => h })
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => h ? 'hidden' : 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+  await load(page, 'test.gif')
+  await vis(true)
+  await page.waitForTimeout(300)
+  const a = await canvasData(page)
+  await page.waitForTimeout(800)
+  expect(await canvasData(page)).toBe(a)
+  await vis(false)
+  await expect.poll(() => canvasData(page)).not.toBe(a)
+  // export started before hiding still completes
+  const { exportVideo, probe } = await import('./helpers.js')
+  const ref = (await import('node:os')).tmpdir() + `/hid-${process.pid}.mp4`
+  await page.click('#export')
+  await vis(true)
+  await page.locator('#download:not([hidden])').waitFor({ timeout: 120_000 })
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#download')])
+  await dl.saveAs(ref)
+  expect(probe(ref).frames).toBe(40) // 20 frames, repeated to reach 3 s
+  await vis(false)
+})
+
+test("trim drag released during export doesn't restart the player", async ({ page }) => {
+  await load(page, 'long.gif')
+  await page.locator('#trim-end').scrollIntoViewIfNeeded()
+  const e = await box(page, '#trim-end'), y = e.y + e.height / 2
+  await page.mouse.move(e.x + e.width / 2, y); await page.mouse.down(); await page.mouse.move(e.x + e.width / 2 - 20, y)
+  await expect(label(page)).not.toContainText('– 8.0s')
+  await page.evaluate(() => document.getElementById('export').click())
+  await expect(page.locator('#status')).toContainText('Making video')
+  const x = async () => (await page.locator('#trim-playhead').boundingBox()).x
+  const before = await x() // the drag parked it at the preview time
+  await page.mouse.up()
+  await page.waitForTimeout(700)
+  expect(await x()).toBe(before)
+  await expect(page.locator('#status')).toContainText('Making video')
 })

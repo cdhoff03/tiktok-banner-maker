@@ -38,7 +38,10 @@
   #trim { position: relative; height: 36px; max-width: 320px; margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; touch-action: none; user-select: none; }
   #trim-sel { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 30%, transparent); cursor: grab; }
   #trim-start, #trim-end { position: absolute; top: -3px; bottom: -3px; width: 14px; background: var(--accent); border-radius: 6px; cursor: ew-resize; }
-  #trim-start::before, #trim-end::before { content: ''; position: absolute; inset: -4px -12px; } /* bigger hit area, same look */
+  /* bigger hit area, outward only: never over the selection body or above/below the bar */
+  #trim-start::before, #trim-end::before { content: ''; position: absolute; top: 0; bottom: 0; width: 12px; }
+  #trim-start::before { right: 100%; }
+  #trim-end::before { left: 100%; }
   #trim-end { transform: translateX(-100%); }
   #trim-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: currentColor; pointer-events: none; }
   #trim-sel:focus-visible, #trim-start:focus-visible, #trim-end:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
@@ -317,7 +320,7 @@ function play() {
   player?.abort()
   previewer?.abort() // an in-flight trim preview must not paint over the restarted player
   shown = null
-  if (!state.source) return
+  if (!state.source || document.hidden) return // a hidden tab resumes from visibilitychange
   showPlayhead(playheadTime = state.sel.start)
   player = new AbortController()
   run(state.source, state.source.steps(state.sel, state.speed, state.bounce), player.signal).catch(e => console.error(e))
@@ -560,9 +563,9 @@ for (const [id, moved] of [['trim-start', 'start'], ['trim-end', 'end'], ['trim-
     } else {
       setSel({ ...tdrag.sel, [moved]: tdrag.sel[moved] + (e.clientX - tdrag.x) * k }, moved)
     }
-    preview(moved === 'end' ? state.sel.end : state.sel.start)
+    preview(moved === 'end' ? Math.max(state.sel.start, state.sel.end - 0.001) : state.sel.start) // end is exclusive: show the last frame inside
   }
-  el.onpointerup = el.onpointercancel = e => { if (tdrag?.id === e.pointerId) { tdrag = null; play() } }
+  el.onpointerup = el.onpointercancel = el.onlostpointercapture = e => { if (tdrag?.id === e.pointerId) { tdrag = null; if (!exporting) play() } }
   el.onkeydown = e => {
     const dir = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]
     if (!dir || !state.source || exporting) return
@@ -574,6 +577,7 @@ for (const [id, moved] of [['trim-start', 'start'], ['trim-end', 'end'], ['trim-
 }
 
 // Dragging Where previews; letting go restarts the player. `change` alone misses a drag that ends where it began.
+$('where').onpointerdown = e => { try { $('where').setPointerCapture(e.pointerId) } catch {} } // so a release off the slider still arrives
 $('where').oninput = () => {
   if (exporting) return
   player?.abort()
@@ -584,6 +588,11 @@ $('where').oninput = () => {
 }
 $('where').onchange = $('where').onpointerup = $('where').onpointercancel = $('where').onkeyup = () => {
   if (!exporting && player?.signal.aborted) play() // only if Where paused it, so one release restarts once
+}
+// A hidden tab stops decoding; export has its own loop and is never paused.
+document.onvisibilitychange = () => {
+  if (exporting) return
+  if (document.hidden) { player?.abort(); previewer?.abort() } else if (!tdrag) play()
 }
 for (const b of document.querySelectorAll('[data-speed]')) b.onclick = () => {
   if (exporting) return

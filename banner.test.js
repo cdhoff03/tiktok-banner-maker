@@ -104,6 +104,20 @@ test('clampTrim', () => {
   trimIs(c(0, 1, 0, 0.05, .1, 'end'), [0, 0.05])
 })
 
+test('clampTrim rounds to whole ms so nudged GIF frames are kept', () => {
+  let t = { start: 0, end: 5 }
+  for (let i = 0; i < 3; i++) t = clampTrim({ start: t.start + 0.07, end: t.end }, 0, 14, 0.07, 'start')
+  assert.equal(t.start, 0.21)
+  const delays = Array(200).fill(70)
+  assert.ok(gifSteps(delays, t.start, t.end, 1, false).some(s => s.t === 0.21))
+})
+
+test('clampTrim both: shifts up from below lo, shrinks to the window when too long', () => {
+  const c = (a, b, lo, hi) => clampTrim({ start: a, end: b }, lo, hi, .1, 'both')
+  trimIs(c(-3, 2, 0, 10), [0, 5])
+  trimIs(c(-3, 20, 0, 10), [0, 10])
+})
+
 test('gifSteps', () => {
   const g = (d, a, b, sp, bn) => gifSteps(d, a, b, sp, bn)
   const four = [100, 100, 100, 100]

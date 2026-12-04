@@ -95,7 +95,11 @@ export const MAX_SEL = 30, WINDOW = 60, FPS = 30, SPEEDS = [0.5, 1, 1.5, 2]
 export const defaultTrim = duration => ({ start: 0, end: Math.min(duration, MAX_SEL) })
 
 // Keep the selection inside [lo, hi]; the edge named by `moved` wins, the other follows past MAX_SEL.
-export function clampTrim({ start, end }, lo, hi, minLen, moved) {
+export function clampTrim(sel, lo, hi, minLen, moved) {
+  const { start, end } = clampTrimRaw(sel, lo, hi, minLen, moved), ms = t => Math.round(t * 1000) / 1000 // whole ms: float drift would miss GIF frame starts
+  return { start: ms(start), end: ms(end) }
+}
+function clampTrimRaw({ start, end }, lo, hi, minLen, moved) {
   if (hi - lo < minLen) return { start: lo, end: hi }
   if (moved === 'both') {
     const len = Math.min(end - start, hi - lo), s = clamp(start, lo, hi - len)
