@@ -612,7 +612,7 @@ async function loadBlob(blob, name) {
   }
 }
 
-const MAX_LINK = 100 * 1024 * 1024
+const MAX_LINK = 100 * 1024 * 1024, STALL_MS = 20000
 async function loadLink(text) {
   if (exporting) return
   const r = resolveLink(text)
@@ -620,23 +620,33 @@ async function loadLink(text) {
   lock(true)
   status('Fetching link…')
   let blob
+  const ctl = new AbortController()
+  let stalled = false, timer
+  const kick = () => { clearTimeout(timer); timer = setTimeout(() => { stalled = true; ctl.abort() }, STALL_MS) } // resets on every chunk
   try {
-    const ctl = new AbortController()
-    let res
-    try { res = await fetch(r.url, { signal: ctl.signal }) } catch { return status("That site doesn't let other sites load its files. Download it and drop it here instead.") }
+    const failed = () => status(stalled
+      ? 'That link stopped responding. Try again, or download the file and drop it here instead.'
+      : "That site doesn't let other sites load its files. Download it and drop it here instead.")
     const tooBig = () => { ctl.abort(); status('That file is over 100 MB. Download it and drop it here instead.') }
+    let res
+    kick()
+    try { res = await fetch(r.url, { signal: ctl.signal }) } catch { return failed() }
+    if (!res.ok || !res.body) return status(`That link didn't work (error ${res.status}). Check it, or download the file and drop it here instead.`)
     if (+res.headers.get('content-length') > MAX_LINK) return tooBig()
-    const chunks = []; let n = 0
+    const chunks = []; let n = 0, shown = 0
     try {
       for (const reader = res.body.getReader();;) {
         const { done, value } = await reader.read()
         if (done) break
+        kick()
         chunks.push(value)
         if ((n += value.length) > MAX_LINK) return tooBig()
+        if (Date.now() - shown >= 250) { shown = Date.now(); status(`Fetching link… ${(n / 1048576).toFixed(1)} MB`) }
       }
-    } catch { return status("That site doesn't let other sites load its files. Download it and drop it here instead.") }
+    } catch { return failed() }
     blob = new Blob(chunks, { type: res.headers.get('content-type') || '' })
   } finally {
+    clearTimeout(timer)
     lock(false)
   }
   let name = new URL(r.url).pathname.split('/').filter(Boolean).pop() || 'link'
@@ -647,12 +657,19 @@ async function loadLink(text) {
 $('pick').onchange = () => { const f = $('pick').files[0]; if (f) loadBlob(f, f.name) }
 $('link-row').onsubmit = e => { e.preventDefault(); loadLink($('link').value) }
 
-addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging') })
-addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dragging') })
+let depth = 0 // dragenter/dragleave also fire for child elements, so count them
+const setDrag = on => document.body.classList.toggle('dragging', on && !exporting)
+addEventListener('dragenter', e => { e.preventDefault(); depth++; setDrag(true) })
+addEventListener('dragover', e => { e.preventDefault(); setDrag(true) })
+addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; setDrag(false) } })
 addEventListener('drop', e => {
-  e.preventDefault(); document.body.classList.remove('dragging')
-  const f = e.dataTransfer?.files[0]
-  if (f && !exporting) loadBlob(f, f.name)
+  e.preventDefault(); depth = 0; setDrag(false)
+  if (exporting) return
+  const dt = e.dataTransfer, f = dt?.files[0]
+  if (f) return loadBlob(f, f.name)
+  // a link dragged from another tab or page
+  const text = (dt?.getData('text/uri-list').split(/\r?\n/).find(l => l && !l.startsWith('#')) || dt?.getData('text/plain') || '').trim()
+  if (/^https?:\/\//i.test(text)) loadLink(text)
 })
 addEventListener('paste', e => {
   if (exporting || (e.target.id === 'link' && !e.clipboardData?.files.length)) return // the box takes text; Load does the rest

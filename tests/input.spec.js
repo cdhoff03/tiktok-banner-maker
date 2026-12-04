@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DIR } from './fixtures.js'
-import { exportVideo, probe } from './helpers.js'
+import { exportVideo, load, probe } from './helpers.js'
 
 const COPIED = 'Paste a link, or drop the file, since copied GIFs lose their animation.'
 const BLOCKED = "That site doesn't let other sites load its files. Download it and drop it here instead."
@@ -89,12 +89,20 @@ test('loading locks export until the file is ready', async ({ page }) => {
   await page.setInputFiles('#pick', DIR + 'red.gif')
   await expect(status(page)).toContainText('red.gif')
   await expect(page.locator('#export')).toBeEnabled()
-  await page.setInputFiles('#pick', DIR + 'long.mp4')
+  let release
+  const held = new Promise(r => { release = r })
+  await page.route('https://example.com/**', async r => { await held; await r.fulfill({ body: readFileSync(DIR + 'red.gif'), contentType: 'image/gif', headers: { 'access-control-allow-origin': '*' } }) })
+  await page.fill('#link', 'https://example.com/b.gif')
+  await page.click('#load-link')
+  await expect(status(page)).toHaveText('Fetching link…')
   await expect(page.locator('#export')).toBeDisabled()
-  await expect(status(page)).toContainText('long.mp4')
+  release()
+  await expect(status(page)).toContainText('b.gif')
   await expect(page.locator('#export')).toBeEnabled()
 })
 test('drop and link loading are ignored while exporting', async ({ page }) => {
+  let hits = 0
+  page.on('request', r => { if (r.url().includes('giphy.com')) hits++ })
   await page.setInputFiles('#pick', DIR + 'long.gif')
   await expect(status(page)).toContainText('long.gif')
   await page.click('#export')
@@ -105,8 +113,10 @@ test('drop and link loading are ignored while exporting', async ({ page }) => {
   await page.fill('#link', GIPHY, { force: true }).catch(() => {})
   await page.locator('#load-link').click({ force: true, noWaitAfter: true })
   await page.locator('#link').press('Enter').catch(() => {})
+  await dropLink(page, GIPHY)
   await expect(status(page)).toContainText('Making video')
   await page.locator('#download:not([hidden])').waitFor()
+  expect(hits).toBe(0)
   await expect(status(page)).toHaveText('Video ready. Save it, then post it on TikTok.')
   const f = join(tmpdir(), `tiktok-banner-${process.pid}-input.mp4`)
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#download')])
@@ -115,6 +125,8 @@ test('drop and link loading are ignored while exporting', async ({ page }) => {
 })
 test('link box fits a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 })
+  await load(page, 'red.gif')
+  await expect(page.locator('#work')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 test('non-link text shows the copy, not a browser bubble', async ({ page }) => {
@@ -130,4 +142,108 @@ test('a malformed % escape in the link still loads', async ({ page }) => {
   await page.click('#load-link')
   await expect(status(page)).toContainText('a%zz.gif')
   expect(errors).toEqual([])
+})
+
+const dropLink = (page, url, type = 'text/uri-list') => page.evaluate(([url, type]) => {
+  const dt = new DataTransfer(); dt.setData(type, type === 'text/uri-list' ? `# comment\n${url}\n` : url)
+  document.body.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+}, [url, type])
+const dragEv = (page, type, sel = 'body') => page.evaluate(([type, sel]) => document.querySelector(sel).dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true })), [type, sel])
+const OK = { 'access-control-allow-origin': '*' }
+
+// A fetch for https://stream.test/** whose body the test feeds by hand (Playwright's fulfill can't trickle bytes
+// and always sets content-length). Needs a reload after install so the init script runs.
+async function streamStub(page, { clock = false } = {}) {
+  if (clock) await page.clock.install()
+  await page.addInitScript(() => {
+    const real = fetch
+    window.fetch = (u, o) => String(u).startsWith('https://stream.test/')
+      ? Promise.resolve(new Response(new ReadableStream({ start: c => { window.__ctl = c } }), { headers: { 'content-type': 'image/gif' } }))
+      : real(u, o)
+  })
+  await page.reload()
+}
+const feed = (page, n) => page.evaluate(n => __ctl.enqueue(new Uint8Array(n)), n)
+
+test('404 link says it didn\'t work', async ({ page }) => {
+  await page.route('https://example.com/**', r => r.fulfill({ status: 404, body: 'no', headers: OK }))
+  await page.fill('#link', 'https://example.com/a.gif')
+  await page.click('#load-link')
+  await expect(status(page)).toHaveText("That link didn't work (error 404). Check it, or download the file and drop it here instead.")
+  await expect(page.locator('#load-link')).toBeEnabled()
+})
+test('stalled link times out', async ({ page }) => {
+  await page.clock.install()
+  await page.reload()
+  await page.route('https://example.com/**', () => {}) // never answers
+  await page.fill('#link', 'https://example.com/a.gif')
+  await page.click('#load-link')
+  await expect(status(page)).toHaveText('Fetching link…')
+  await page.clock.runFor(20_000)
+  await expect(status(page)).toHaveText('That link stopped responding. Try again, or download the file and drop it here instead.')
+  await expect(page.locator('#load-link')).toBeEnabled()
+  await expect(page.locator('#link')).toBeEnabled()
+})
+test('slow but steady link is not cut off', async ({ page }) => {
+  await streamStub(page, { clock: true })
+  await page.fill('#link', 'https://stream.test/slow.gif')
+  await page.click('#load-link')
+  const gif = [...readFileSync(DIR + 'red.gif')], k = Math.ceil(gif.length / 4)
+  for (let i = 0; i < 4; i++) {
+    await page.clock.runFor(15_000) // 60 s in all, no gap over 20 s
+    await page.evaluate(b => __ctl.enqueue(new Uint8Array(b)), gif.slice(i * k, (i + 1) * k))
+  }
+  await page.evaluate(() => __ctl.close())
+  await expect(status(page)).toContainText('slow.gif')
+  await expect(page.locator('#work')).toBeVisible()
+})
+test('fetch shows progress in MB', async ({ page }) => {
+  await streamStub(page)
+  await page.fill('#link', 'https://stream.test/p.gif')
+  await page.click('#load-link')
+  await feed(page, 1.5 * 1024 * 1024)
+  await expect(status(page)).toHaveText(/^Fetching link… \d+\.\d MB$/)
+  await expect(status(page)).toHaveText('Fetching link… 1.5 MB')
+})
+test('streamed download over 100 MB is refused', async ({ page }) => {
+  await streamStub(page)
+  await page.fill('#link', 'https://stream.test/big.gif')
+  await page.click('#load-link')
+  for (let i = 0; i < 101; i++) await feed(page, 1024 * 1024 + (i ? 0 : 1))
+  await expect(status(page)).toHaveText('That file is over 100 MB. Download it and drop it here instead.')
+  await expect(page.locator('#load-link')).toBeEnabled()
+})
+test('Enter in the link box loads', async ({ page }) => {
+  await page.fill('#link', GIPHY)
+  await page.press('#link', 'Enter')
+  await expect(status(page)).toContainText('3o7aCSPqXE5C6T8tBC.gif')
+})
+test('dragging a link from another tab loads it', async ({ page }) => {
+  await dropLink(page, GIPHY)
+  await expect(status(page)).toContainText('3o7aCSPqXE5C6T8tBC.gif')
+})
+test('dragged plain text link loads', async ({ page }) => {
+  await dropLink(page, GIPHY, 'text/plain')
+  await expect(status(page)).toContainText('3o7aCSPqXE5C6T8tBC.gif')
+})
+test('drag outline not shown while exporting', async ({ page }) => {
+  await page.setInputFiles('#pick', DIR + 'long.gif')
+  await expect(status(page)).toContainText('long.gif')
+  await page.click('#export')
+  await expect(page.locator('#export')).toBeDisabled()
+  await dragEv(page, 'dragenter'); await dragEv(page, 'dragover')
+  await expect(page.locator('body')).not.toHaveClass(/dragging/)
+  await page.locator('#download:not([hidden])').waitFor()
+})
+test("dragleave over child elements doesn't flicker", async ({ page }) => {
+  const body = page.locator('body')
+  await dragEv(page, 'dragenter')
+  await dragEv(page, 'dragenter', '#link')
+  await dragEv(page, 'dragleave', '#link')
+  await dragEv(page, 'dragover')
+  await expect(body).toHaveClass(/dragging/)
+  await dragEv(page, 'dragleave')
+  await expect(body).not.toHaveClass(/dragging/)
+  await dragEv(page, 'dragenter'); await dragEv(page, 'drop')
+  await expect(body).not.toHaveClass(/dragging/)
 })

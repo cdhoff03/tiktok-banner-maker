@@ -150,8 +150,8 @@ export function resolveLink(text) {
   const host = u.hostname.replace(/^www\./, '')
   const parts = u.pathname.split('/').filter(Boolean)
   const giphy = id => /^[A-Za-z0-9]+$/.test(id) ? { url: `https://i.giphy.com/${id}.gif` } : null
-  if (host === 'tenor.com') return { error: "Tenor page links can't be opened here. Open the GIF, copy its image address (it starts with media.tenor.com), and paste that." }
-  if (host === 'giphy.com' && parts[0] === 'gifs' && parts[1]) return giphy(parts[1].split('-').pop()) || { url: u.href }
+  if (/^(m\.)?tenor\.com$/.test(host)) return { error: "Tenor page links can't be opened here. Open the GIF, copy its image address (it starts with media.tenor.com), and paste that." }
+  if (host === 'giphy.com' && ['gifs', 'stickers', 'embed'].includes(parts[0])) return !parts[1] ? { error: "That doesn't look like a link." } : giphy(parts[1].split('-').pop()) || { url: u.href }
   if (/^media\d*\.giphy\.com$/.test(host) && parts[0] === 'media' && parts.length >= 3) return giphy(parts.at(-2)) || { url: u.href }
   return { url: u.href }
 }

@@ -154,12 +154,17 @@ test('resolveLink', () => {
     `https://media4.giphy.com/media/${id}/giphy.gif?cid=x`,
     `https://media.giphy.com/media/v1.Y2lk/${id}/giphy.gif`,
     `https://i.giphy.com/${id}.gif`,
+    `https://giphy.com/stickers/funny-${id}`,
+    `https://giphy.com/embed/${id}`,
+    `https://media.giphy.com/media/${id}/200w.gif`,
     `  https://giphy.com/gifs/${id}  `,
   ]) assert.deepEqual(resolveLink(u), want, u)
   for (const u of ['https://media.tenor.com/HL_OJkbU77UAAAAM/hello-you-there.gif', 'https://example.com/a.mp4'])
     assert.deepEqual(resolveLink(u), { url: u })
   assert.deepEqual(resolveLink('https://tenor.com/view/hello-you-there-gif-2071601017406156725'),
     { error: "Tenor page links can't be opened here. Open the GIF, copy its image address (it starts with media.tenor.com), and paste that." })
-  for (const t of ['not a link', 'ftp://x/y.gif'])
+  assert.deepEqual(resolveLink('https://m.tenor.com/view/x-gif-123'),
+    { error: "Tenor page links can't be opened here. Open the GIF, copy its image address (it starts with media.tenor.com), and paste that." })
+  for (const t of ['not a link', 'ftp://x/y.gif', 'https://giphy.com/gifs/'])
     assert.deepEqual(resolveLink(t), { error: "That doesn't look like a link." })
 })
