@@ -188,7 +188,8 @@ function render(image) {
 
 // The player walks the steps in real time, forever. A frame from `frames()` is only valid until the
 // next is requested, so the reader copies up to AHEAD of them out ahead of time into its own canvases.
-const AHEAD = 4
+// The pool is shared by every run (canvas memory is scarce on iOS); an aborted run never touches it again.
+const AHEAD = 4, pool = Array.from({ length: AHEAD + 1 }, () => document.createElement('canvas'))
 let player, shown = null, playheadTime = 0 // shown: the frame on screen, kept so view changes redraw at once
 const redraw = () => shown && render(shown)
 
@@ -201,7 +202,10 @@ function play() {
 }
 
 async function run(source, steps, signal) {
-  const pool = Array.from({ length: AHEAD + 1 }, () => document.createElement('canvas')), ready = []
+  // ponytail: long side ≤ 1920 caps the pool at ~41 MB for 4K video; GIFs bigger than that preview from a downscaled copy
+  const k = Math.min(1, 1920 / Math.max(source.width, source.height))
+  const w = Math.ceil(source.width * k), h = Math.ceil(source.height * k), ready = []
+  for (const c of pool) if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
   let wake = () => {} // resolves whoever waits: the reader for room, or the player for a frame (never both)
   const nap = () => new Promise(r => wake = r)
   signal.addEventListener('abort', () => wake(), { once: true })
@@ -211,11 +215,11 @@ async function run(source, steps, signal) {
       more = false
       for await (const image of source.frames(steps, signal)) {
         while (ready.length >= AHEAD && !signal.aborted) await nap()
-        if (signal.aborted) return
-        const c = pool[n++ % pool.length]
-        c.width = image.width; c.height = image.height // also clears it
-        c.getContext('2d').drawImage(image, 0, 0)
-        ready.push(c); more = true; wake()
+        if (signal.aborted) return // checked right before the copy: a new run may own the pool now
+        const x = pool[n++ % pool.length].getContext('2d')
+        x.clearRect(0, 0, w, h) // GIF frames can be transparent
+        x.drawImage(image, 0, 0, w, h) // any CanvasImageSource, including a VideoFrame
+        ready.push(x.canvas); more = true; wake()
       }
     }
   })().catch(e => console.error(e))
