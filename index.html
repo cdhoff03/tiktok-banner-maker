@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TikTok Banner Maker</title>
-<meta name="description" content="Turn a GIF into an animated TikTok profile banner, and preview it on every phone first. Free, and it runs in your browser.">
+<meta name="description" content="Turn a GIF or video into an animated TikTok profile banner, and preview it on every phone first. Free, and it runs in your browser.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="TikTok Banner Maker">
-<meta property="og:description" content="Turn a GIF into an animated TikTok profile banner, and preview it on every phone first. Free, and it runs in your browser.">
+<meta property="og:description" content="Turn a GIF or video into an animated TikTok profile banner, and preview it on every phone first. Free, and it runs in your browser.">
 <meta property="og:url" content="https://cdhoff03.github.io/tiktok-banner-maker/">
 <meta property="og:image" content="https://cdhoff03.github.io/tiktok-banner-maker/docs/preview.png">
 <meta property="og:image:width" content="1280">
@@ -55,20 +55,20 @@
 </head>
 <body>
 <h1>TikTok Banner Maker</h1>
-<p>Turn a GIF into a video for your animated TikTok profile banner. Everything happens on your device.</p>
+<p>Turn a GIF or video into an animated TikTok profile banner, from a file or a link. Everything happens on your device.</p>
 <input type="file" id="pick" accept="image/gif,video/*">
 <form id="link-row" novalidate><input type="url" id="link" placeholder="Paste a GIPHY, Tenor or video link" aria-label="Link"><button id="load-link">Load</button></form>
 <p id="status" role="status"></p>
 
 <div class="work" id="work" hidden>
   <section>
-    <canvas id="editor" width="540" height="960" tabindex="0" aria-label="Your video. The outlined strip is the banner; drag or use the arrow keys to move the GIF (Shift moves further)."></canvas>
+    <canvas id="editor" width="540" height="960" tabindex="0" aria-label="Your video. The outlined strip is the banner; drag or use the arrow keys to move the GIF or video (Shift moves further)."></canvas>
     <div class="controls">
       <label>Zoom <input type="range" id="zoom" min="0" max="1000" value="0"></label>
       <button id="fit" type="button">Fit</button>
       <button id="fill" type="button">Fill</button>
     </div>
-    <div id="trim" aria-label="Which part of the GIF to use">
+    <div id="trim" aria-label="Which part of the GIF or video to use">
       <div id="trim-sel" role="slider" tabindex="0" aria-label="Selection. Arrow keys move it, Shift moves further."></div>
       <div id="trim-start" role="slider" tabindex="0" aria-label="Start. Arrow keys nudge it, Shift moves further."></div>
       <div id="trim-end" role="slider" tabindex="0" aria-label="End. Arrow keys nudge it, Shift moves further."></div>
