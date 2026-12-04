@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GIF to Live Photo</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 32rem; margin: 0 auto; padding: 1rem; }
+  video { width: 100%; background: #000; border-radius: .5rem; }
+  .btn { display: block; box-sizing: border-box; width: 100%; margin: .5rem 0; padding: .75rem; text-align: center; background: #111; color: #fff; border: 0; border-radius: .5rem; font: inherit; text-decoration: none; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>GIF to Live Photo</h1>
+<p>Pick a GIF. It's converted on your device, nothing is uploaded.</p>
+<input type="file" id="pick" accept="image/gif">
+<p id="status" role="status"></p>
+<div id="out" hidden>
+  <video id="preview" autoplay loop muted playsinline></video>
+  <h2>iPhone</h2>
+  <button class="btn" id="share">Save Live Photo</button>
+  <p>On a computer: download both files, then AirDrop them to your iPhone together.</p>
+  <a class="btn" id="jpg">Photo (.JPG)</a>
+  <a class="btn" id="mov">Video (.MOV)</a>
+  <h2>Android</h2>
+  <a class="btn" id="motion">Download Motion Photo</a>
+</div>
+<script type="module">
+import { parseGIF, decompressFrames } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
+
+const $ = id => document.getElementById(id)
+const status = s => $('status').textContent = s
+
+// --- bytes ---
+const utf8 = new TextEncoder()
+const cat = parts => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length } return out }
+const u8 = n => new Uint8Array([n])
+const u16 = n => new Uint8Array([n >> 8 & 255, n & 255])
+const u32 = n => new Uint8Array([n >>> 24, n >> 16 & 255, n >> 8 & 255, n & 255])
+const str = s => utf8.encode(s)
+const zeros = n => new Uint8Array(n)
+const box = (type, ...parts) => { const body = cat(parts); return cat([u32(body.length + 8), typeof type === 'number' ? u32(type) : str(type), body]) }
+const full = (type, flags, ...parts) => box(type, u32(flags), ...parts) // version 0
+const matrix = cat([0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].map(u32))
+
+// MP4 (Android) or, with liveId, a QuickTime MOV carrying Apple's Live Photo metadata.
+// samples: H.264 chunks in presentation order (no B-frames), dur in ms.
+function mux(samples, avcC, w, h, liveId) {
+  const mov = !!liveId
+  const ftyp = mov ? box('ftyp', str('qt  '), u32(0), str('qt  ')) : box('ftyp', str('isom'), u32(512), str('isomiso2avc1mp41'))
+  const still = cat([u32(9), u32(1), u8(255)]) // mebx sample: local key 1 (still-image-time) = -1
+  const video = cat(samples.map(s => s.data))
+  const mdatStart = ftyp.length + 8
+  const dur = samples.reduce((n, s) => n + s.dur, 0)
+  const stts = []
+  for (const s of samples) { const last = stts.at(-1); if (last?.[1] === s.dur) last[0]++; else stts.push([1, s.dur]) }
+  const keys = samples.flatMap((s, i) => s.key ? [i + 1] : [])
+
+  const tkhd = (id, d, tw = 0, th = 0) => full('tkhd', 3, u32(0), u32(0), u32(id), u32(0), u32(d), zeros(16), matrix, u32(tw * 65536), u32(th * 65536))
+  const mdhd = d => full('mdhd', 0, u32(0), u32(0), u32(1000), u32(d), u16(0x55c4), u16(0))
+  const hdlr = type => full('hdlr', 0, mov ? str('mhlr') : u32(0), str(type), zeros(12), u8(0))
+  const dinf = box('dinf', full('dref', 0, u32(1), full('url ', 1)))
+
+  const videoTrak = box('trak', tkhd(1, dur, w, h), box('mdia', mdhd(dur), hdlr('vide'), box('minf', full('vmhd', 1, zeros(8)), dinf, box('stbl',
+    full('stsd', 0, u32(1), box('avc1', zeros(6), u16(1), zeros(16), u16(w), u16(h), u32(0x480000), u32(0x480000), u32(0), u16(1), zeros(32), u16(24), u16(0xffff), box('avcC', avcC))),
+    full('stts', 0, u32(stts.length), ...stts.flatMap(([c, d]) => [u32(c), u32(d)])),
+    full('stss', 0, u32(keys.length), ...keys.map(u32)),
+    full('stsz', 0, u32(0), u32(samples.length), ...samples.map(s => u32(s.data.length))),
+    full('stsc', 0, u32(1), u32(1), u32(samples.length), u32(1)),
+    full('stco', 0, u32(1), u32(mdatStart))))))
+
+  const apple = mov ? [
+    // Timed metadata track marking the still frame (t=0).
+    box('trak', tkhd(2, samples[0].dur), box('tref', box('cdsc', u32(1))), box('mdia', mdhd(samples[0].dur), hdlr('meta'), box('minf',
+      box('gmhd', full('gmin', 0, u16(0x40), u16(0x8000), u16(0x8000), u16(0x8000), u16(0), u16(0))), dinf, box('stbl',
+        full('stsd', 0, u32(1), box('mebx', zeros(6), u16(1), box('keys', box(1, box('keyd', str('mdta'), str('com.apple.quicktime.still-image-time')), box('dtyp', u32(0), u32(65)))))),
+        full('stts', 0, u32(1), u32(1), u32(samples[0].dur)),
+        full('stsc', 0, u32(1), u32(1), u32(1), u32(1)),
+        full('stsz', 0, u32(still.length), u32(1)),
+        full('stco', 0, u32(1), u32(mdatStart + video.length)))))),
+    // Movie-level content identifier; must match the JPEG's MakerNote.
+    box('meta', full('hdlr', 0, u32(0), str('mdta'), zeros(12), u8(0)),
+      full('keys', 0, u32(1), box('mdta', str('com.apple.quicktime.content.identifier'))),
+      box('ilst', box(1, box('data', u32(1), u32(0), str(liveId))))),
+  ] : []
+
+  const mvhd = full('mvhd', 0, u32(0), u32(0), u32(1000), u32(dur), u32(0x10000), u16(0x100), zeros(10), matrix, zeros(24), u32(mov ? 3 : 2))
+  return cat([ftyp, box('mdat', video, mov ? still : zeros(0)), box('moov', mvhd, videoTrak, ...apple)])
+}
+
+// --- JPEG metadata ---
+const segment = (marker, payload) => cat([u8(0xff), u8(marker), u16(payload.length + 2), payload])
+function withSegment(jpeg, seg) { // after SOI, and after JFIF APP0 if present
+  const at = jpeg[3] === 0xe0 ? 4 + (jpeg[4] << 8 | jpeg[5]) : 2
+  return cat([jpeg.subarray(0, at), seg, jpeg.subarray(at)])
+}
+
+// EXIF with an Apple MakerNote holding tag 0x11 (Live Photo content identifier).
+function appleExif(id) {
+  const note = cat([str('Apple iOS\0'), u16(1), str('MM'), u16(1), u16(0x11), u16(2), u32(id.length + 1), u32(32), u32(0), str(id + '\0')])
+  const tiff = cat([str('MM'), u16(42), u32(8),
+    u16(1), u16(0x8769), u16(4), u32(1), u32(26), u32(0), // IFD0 -> Exif IFD at 26
+    u16(1), u16(0x927c), u16(7), u32(note.length), u32(44), u32(0), // Exif IFD -> MakerNote at 44
+    note])
+  return segment(0xe1, cat([str('Exif\0\0'), tiff]))
+}
+
+// Google Motion Photo XMP (plus legacy MicroVideo fields), video appended after the JPEG.
+function motionXmp(videoLength) {
+  const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/" GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1" GCamera:MotionPhotoPresentationTimestampUs="0" GCamera:MicroVideo="1" GCamera:MicroVideoVersion="1" GCamera:MicroVideoOffset="${videoLength}" GCamera:MicroVideoPresentationTimestampUs="0"><Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="0"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="${videoLength}" Item:Padding="0"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>`
+  return segment(0xe1, cat([str('http://ns.adobe.com/xap/1.0/\0'), str(xmp)]))
+}
+
+// --- conversion ---
+async function pickConfig(width, height) {
+  for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42e028']) {
+    const config = { codec, width, height, bitrate: 8_000_000, framerate: 30, avc: { format: 'avc' } }
+    if ((await VideoEncoder.isConfigSupported(config)).supported) return config
+  }
+  throw new Error("This browser can't encode H.264 video.")
+}
+
+async function convert(buf) {
+  if (!('VideoEncoder' in window)) throw new Error("This browser can't encode video. Try Chrome, or Safari on iOS 16.4+.")
+  const gif = parseGIF(buf)
+  const frames = decompressFrames(gif, true)
+  if (!frames.length) throw new Error('No frames found in this GIF.')
+  const gw = gif.lsd.width, gh = gif.lsd.height, long = Math.max(gw, gh)
+  // ponytail: fixed 720-1440px long side keeps every size inside H.264 level 4.0
+  const scale = Math.min(1440 / long, Math.max(1, 720 / long))
+  const w = Math.round(gw * scale / 2) * 2, h = Math.round(gh * scale / 2) * 2
+
+  const chunks = []
+  let avcC, failed
+  const encoder = new VideoEncoder({
+    output(chunk, meta) {
+      const d = meta?.decoderConfig?.description
+      if (d) avcC = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength).slice() : new Uint8Array(d)
+      const data = new Uint8Array(chunk.byteLength)
+      chunk.copyTo(data)
+      chunks.push({ data, key: chunk.type === 'key', ts: chunk.timestamp })
+    },
+    error(e) { failed = e },
+  })
+  encoder.configure(await pickConfig(w, h))
+
+  const comp = new OffscreenCanvas(gw, gh), cctx = comp.getContext('2d')
+  const patch = new OffscreenCanvas(1, 1), pctx = patch.getContext('2d')
+  const out = document.createElement('canvas'), octx = out.getContext('2d')
+  out.width = w; out.height = h
+  let ms = 0, still
+  for (const [i, f] of frames.entries()) {
+    const { left, top, width, height } = f.dims
+    const saved = f.disposalType === 3 && cctx.getImageData(0, 0, gw, gh)
+    patch.width = width; patch.height = height
+    pctx.putImageData(new ImageData(f.patch, width, height), 0, 0)
+    cctx.drawImage(patch, left, top)
+
+    octx.fillStyle = '#fff' // GIF transparency -> white
+    octx.fillRect(0, 0, w, h)
+    octx.drawImage(comp, 0, 0, w, h)
+    if (i === 0) still = new Uint8Array(await (await new Promise(r => out.toBlob(r, 'image/jpeg', 0.92))).arrayBuffer())
+    const delay = f.delay >= 20 ? f.delay : 100 // browsers play tiny delays at 100ms
+    const frame = new VideoFrame(out, { timestamp: ms * 1000, duration: delay * 1000 })
+    encoder.encode(frame, { keyFrame: i % 30 === 0 })
+    frame.close()
+    ms += delay
+    while (encoder.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5))
+    status(`Converting… ${i + 1}/${frames.length}`)
+
+    if (f.disposalType === 2) cctx.clearRect(left, top, width, height)
+    else if (saved) cctx.putImageData(saved, 0, 0)
+  }
+  await encoder.flush()
+  encoder.close()
+  if (failed) throw failed
+  if (chunks.some((c, i) => i && c.ts <= chunks[i - 1].ts)) throw new Error('Encoder reordered frames, not supported yet.')
+  const samples = chunks.map((c, i) => ({ ...c, dur: ((chunks[i + 1]?.ts ?? ms * 1000) - c.ts) / 1000 }))
+
+  const id = crypto.randomUUID().toUpperCase()
+  const mp4 = mux(samples, avcC, w, h)
+  return {
+    jpg: withSegment(still, appleExif(id)),
+    mov: mux(samples, avcC, w, h, id),
+    motion: cat([withSegment(still, motionXmp(mp4.length)), mp4]),
+    mp4,
+  }
+}
+
+function show(r, name) {
+  const base = name.replace(/\.gif$/i, '') || 'live'
+  const files = {
+    jpg: new File([r.jpg], base + '.JPG', { type: 'image/jpeg' }),
+    mov: new File([r.mov], base + '.MOV', { type: 'video/quicktime' }),
+    motion: new File([r.motion], base + '.MP.jpg', { type: 'image/jpeg' }),
+  }
+  for (const [k, f] of Object.entries(files)) { $(k).href = URL.createObjectURL(f); $(k).download = f.name }
+  $('preview').src = URL.createObjectURL(new Blob([r.mp4], { type: 'video/mp4' }))
+  const pair = [files.jpg, files.mov]
+  $('share').hidden = !navigator.canShare?.({ files: pair })
+  $('share').onclick = () => navigator.share({ files: pair }).catch(e => e.name !== 'AbortError' && status('Share failed: ' + e.message))
+  $('out').hidden = false
+  status('Done.')
+}
+
+$('pick').onchange = async () => {
+  const file = $('pick').files[0]
+  if (!file) return
+  $('out').hidden = true
+  try {
+    show(await convert(await file.arrayBuffer()), file.name)
+  } catch (e) {
+    console.error(e)
+    status('Error: ' + e.message)
+  }
+}
+</script>
+</body>
+</html>
