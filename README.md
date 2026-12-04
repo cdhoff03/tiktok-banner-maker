@@ -11,7 +11,7 @@ Turn a GIF or video into a video for your animated TikTok profile banner, and se
 
 ## How to use it
 
-1. Choose or drop a GIF or video (MP4, MOV or WebM), or paste a GIPHY, Tenor or video link. You can also paste a copied GIF or video.
+1. Choose or drop a GIF or video (MP4, MOV or WebM), or paste a GIPHY, Tenor or video link. You can also paste a copied GIF or video file.
 2. Trim it: drag the handles on the bar to pick up to 30 seconds (for a video over a minute, **Where** moves the minute you're trimming in). Pick a speed (0.5×, 1×, 1.5× or 2×), and **Normal** or **Bounce** (plays forward, then backward).
 3. Position it: drag it (or use the arrow keys) and zoom until the phone previews look right. **Fit** shows the whole picture; **Fill** covers the whole banner.
 4. Tap **Make video**, then **Save video** or **Download video**.
@@ -27,7 +27,7 @@ The app makes a 1080×1920 video (a normal vertical TikTok):
 - **The rest of the frame is a blurred copy of it**, so the post still looks good in the feed.
 - **The clip loops** until the video is at least 3 seconds long, TikTok's minimum.
 
-Everything happens in your browser, and your file is never uploaded (a pasted link is fetched by your browser, straight from its site). Videos are decoded in your browser too, with WebCodecs and [Mediabunny](https://mediabunny.dev), which loads only when you open a video. The video is encoded as H.264 with [WebCodecs](https://developer.mozilla.org/docs/Web/API/WebCodecs_API) and packed into an MP4 by a small built-in writer.
+Everything happens in your browser, and your file is never uploaded (a pasted link is fetched by your browser, straight from its site). Videos are decoded in your browser too, with WebCodecs and [Mediabunny](https://mediabunny.dev), which is loaded from the jsDelivr CDN only when you open a video. The video is encoded as H.264 with [WebCodecs](https://developer.mozilla.org/docs/Web/API/WebCodecs_API) and packed into an MP4 by a small built-in writer.
 
 ## Browser support
 
