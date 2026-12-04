@@ -198,7 +198,9 @@ function show(r, name) {
   for (const [k, f] of Object.entries(files)) { $(k).href = URL.createObjectURL(f); $(k).download = f.name }
   $('preview').src = URL.createObjectURL(new Blob([r.mp4], { type: 'video/mp4' }))
   const pair = [files.jpg, files.mov]
-  $('share').hidden = !navigator.canShare?.({ files: pair })
+  // ponytail: vendor check because Chromium's canShare() says yes, then share() rejects .MOV
+  // (not on its file-type allowlist). Only Apple WebKit (Safari, every iOS browser) can share the pair.
+  $('share').hidden = navigator.vendor !== 'Apple Computer, Inc.' || !navigator.canShare?.({ files: pair })
   $('share').onclick = () => navigator.share({ files: pair }).catch(e => e.name !== 'AbortError' && status('Share failed: ' + e.message))
   $('out').hidden = false
   status('Done.')
