@@ -47,6 +47,9 @@
   #where-row { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
   #where { flex: 1; }
   button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  #link-row { display: flex; gap: 8px; margin: 8px 0; max-width: 32rem; }
+  #link { flex: 1; min-width: 0; font: inherit; padding: .5rem; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; }
+  body.dragging { outline: 3px dashed var(--accent); outline-offset: -8px; }
   .howto { max-width: 320px; font-size: .9rem; }
 </style>
 </head>
@@ -54,6 +57,7 @@
 <h1>TikTok Banner Maker</h1>
 <p>Turn a GIF into a video for your animated TikTok profile banner. Everything happens on your device.</p>
 <input type="file" id="pick" accept="image/gif,video/*">
+<form id="link-row"><input type="url" id="link" placeholder="Paste a GIPHY, Tenor or video link" aria-label="Link"><button id="load-link">Load</button></form>
 <p id="status" role="status"></p>
 
 <div class="work" id="work" hidden>
@@ -95,7 +99,7 @@
 
 <script type="module">
 import { parseGIF, decompressFrame } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
-import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, muxParts, gifSteps, videoSteps, defaultTrim, stepsDuration, clampTrim, WINDOW } from './banner.js'
+import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, muxParts, gifSteps, videoSteps, defaultTrim, stepsDuration, clampTrim, WINDOW, resolveLink } from './banner.js'
 
 const $ = id => document.getElementById(id)
 const status = s => $('status').textContent = s
@@ -409,8 +413,8 @@ async function exportVideo(source, steps, view, onProgress) {
 
 let videoUrl, exporting = false
 const hideResult = () => { $('share').hidden = $('download').hidden = true }
-// While a video is being made, nothing may change what it shows.
-const lock = on => { exporting = on; for (const id of ['pick', 'zoom', 'fit', 'fill', 'export', 'where']) $(id).disabled = on
+// While a video is being made or a file is loading, nothing may change what it shows.
+const lock = on => { exporting = on; for (const id of ['pick', 'link', 'load-link', 'zoom', 'fit', 'fill', 'export', 'where']) $(id).disabled = on
   for (const b of document.querySelectorAll('[data-speed], [name=loop]')) b.disabled = on
   for (const id of ['trim-sel', 'trim-start', 'trim-end']) $(id).setAttribute('aria-disabled', on)
 }
@@ -578,23 +582,76 @@ for (const r of document.querySelectorAll('[name=loop]')) r.onchange = () => {
   hideResult(); state.bounce = r.value === 'bounce'; updateTrim(); play()
 }
 
-$('pick').onchange = async () => {
-  const file = $('pick').files[0]
-  if (!file) return
+// The single way in: picker, drop, paste and links all come here.
+async function loadBlob(blob, name) {
+  if (exporting) return
+  lock(true)
   try {
-    const source = await openFile(file, file.name), old = state.source
+    const source = await openFile(blob, name), old = state.source
     Object.assign(state, { source, sel: defaultTrim(source.duration), speed: 1, bounce: false, windowStart: 0 })
     updateTrim()
     play() // stops the old source's player before it's closed
     old?.close()
     setView(defaultView(source.width, source.height))
     $('work').hidden = false
-    status(`${file.name}: drag the ${source.kind === 'gif' ? 'GIF' : 'video'} to position it, use the slider to zoom.`)
+    status(`${name}: drag the ${source.kind === 'gif' ? 'GIF' : 'video'} to position it, use the slider to zoom.`)
   } catch (e) {
     console.error(e)
-    status(`${file.name}: ${e.message}`)
+    status(`${name}: ${e.message}`)
+  } finally {
+    lock(false)
   }
 }
+
+const MAX_LINK = 100 * 1024 * 1024
+async function loadLink(text) {
+  if (exporting) return
+  const r = resolveLink(text)
+  if (r.error) return status(r.error)
+  lock(true)
+  status('Fetching link…')
+  let blob
+  try {
+    const ctl = new AbortController()
+    let res
+    try { res = await fetch(r.url, { signal: ctl.signal }) } catch { return status("That site doesn't let other sites load its files. Download it and drop it here instead.") }
+    const tooBig = () => { ctl.abort(); status('That file is over 100 MB. Download it and drop it here instead.') }
+    if (+res.headers.get('content-length') > MAX_LINK) return tooBig()
+    const chunks = []; let n = 0
+    try {
+      for (const reader = res.body.getReader();;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        chunks.push(value)
+        if ((n += value.length) > MAX_LINK) return tooBig()
+      }
+    } catch { return status("That site doesn't let other sites load its files. Download it and drop it here instead.") }
+    blob = new Blob(chunks, { type: res.headers.get('content-type') || '' })
+  } finally {
+    lock(false)
+  }
+  await loadBlob(blob, decodeURIComponent(new URL(r.url).pathname.split('/').filter(Boolean).pop() || 'link'))
+}
+
+$('pick').onchange = () => { const f = $('pick').files[0]; if (f) loadBlob(f, f.name) }
+$('link-row').onsubmit = e => { e.preventDefault(); loadLink($('link').value) }
+
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('dragging') })
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('dragging') })
+addEventListener('drop', e => {
+  e.preventDefault(); document.body.classList.remove('dragging')
+  const f = e.dataTransfer?.files[0]
+  if (f && !exporting) loadBlob(f, f.name)
+})
+addEventListener('paste', e => {
+  if (exporting || e.target.id === 'link') return // the box takes the text; Load does the rest
+  const files = [...e.clipboardData?.files || []]
+  const f = files.find(f => f.type === 'image/gif' || f.type.startsWith('video/'))
+  const text = e.clipboardData?.getData('text').trim()
+  if (f) loadBlob(f, f.name)
+  else if (files.some(f => f.type.startsWith('image/'))) status('Paste a link, or drop the file, since copied GIFs lose their animation.')
+  else if (/^https?:\/\//i.test(text)) loadLink(text)
+})
 </script>
 </body>
 </html>
