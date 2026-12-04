@@ -1,5 +1,8 @@
 # TikTok Banner Maker
 
+[![tests](https://github.com/cdhoff03/tiktok-banner-maker/actions/workflows/test.yml/badge.svg)](https://github.com/cdhoff03/tiktok-banner-maker/actions/workflows/test.yml)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Turn a GIF into a video for your animated TikTok profile banner, and see how it will look on different phones before you post it.
 
 **[Open the app →](https://cdhoff03.github.io/tiktok-banner-maker/)**
@@ -44,8 +47,8 @@ node --test banner.test.js                     # unit tests
 - `index.html`: the page, covering GIF decoding, the editor, the previews and the export
 - `banner.js`: the banner measurements, GIF timing and the MP4 writer, as plain functions with tests in `banner.test.js`
 
-## Credits
+## Credits and license
 
-GIF decoding uses [gifuct-js](https://github.com/matt-way/gifuct-js) (MIT).
+GIF decoding uses [gifuct-js](https://github.com/matt-way/gifuct-js) (MIT). This project is [MIT licensed](LICENSE).
 
 Not affiliated with or endorsed by TikTok.
