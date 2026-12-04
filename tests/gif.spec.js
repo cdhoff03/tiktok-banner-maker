@@ -76,6 +76,15 @@ test('export: red1.gif → 75 frames, 3.000 s', async ({ page }) => {
   expect(p.duration).toBeCloseTo(3, 3)
 })
 
+test("export keeps the GIF's own timing", async ({ page }) => {
+  await load(page, 'long.gif') // 200 frames × 40 ms
+  const f = out('long')
+  await exportVideo(page, f)
+  const p = probe(f)
+  expect(p.frames).toBe(200)
+  expect(p.duration).toBeCloseTo(8, 3)
+})
+
 test('export pixels', async ({ page }) => {
   await load(page, 'red.gif')
   const f = out('pixels')

@@ -65,11 +65,11 @@
 
 <script type="module">
 import { parseGIF, decompressFrame } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
-import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, mux } from './banner.js'
+import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, muxParts, gifSteps, defaultTrim, stepsDuration } from './banner.js'
 
 const $ = id => document.getElementById(id)
 const status = s => $('status').textContent = s
-const state = { gif: null, view: null }
+const state = { source: null, view: null, sel: null, speed: 1, bounce: false, windowStart: 0 }
 
 // ponytail: fixed budget of decoded pixels (~200MB of frame bitmaps) so phone tabs don't crash;
 // streaming frames during export would lift it if people need bigger GIFs.
@@ -106,26 +106,52 @@ async function decodeGif(buf) {
   return { gw, gh, frames }
 }
 
-// Compose one 1080x1920 frame: blurred, darkened GIF as filler, sharp GIF clipped to the strip.
+// A Source plays steps ({ t: source seconds, dur: output ms }); the player and the export share it.
+async function openGif(buf, name) {
+  const { gw, gh, frames } = await decodeGif(buf)
+  const delays = frames.map(f => f.delay), starts = []
+  let at = 0
+  for (const d of delays) { starts.push(at / 1000); at += d }
+  const frameAt = t => Math.max(0, starts.findLastIndex(s => s <= t))
+  const minLen = delays.reduce((a, b) => Math.min(a, b)) / 1000
+  return {
+    kind: 'gif', name, width: gw, height: gh, duration: at / 1000, minLen, nudge: minLen,
+    steps(sel, speed, bounce) {
+      const steps = gifSteps(delays, sel.start, sel.end, speed, bounce)
+      if (steps.length) return steps
+      const i = frameAt(sel.start) // no frame starts inside the selection: show the one it's in
+      return [{ t: starts[i], dur: Math.max(1, Math.round(delays[i] / speed)) }]
+    },
+    async *frames(steps, signal) {
+      for (const { t } of steps) {
+        if (signal.aborted) return
+        yield frames[frameAt(t)].bitmap
+      }
+    },
+    close() { for (const f of frames) f.bitmap.close() },
+  }
+}
+
+// Compose one 1080x1920 frame: blurred, darkened image as filler, sharp image clipped to the strip.
 const tiny = document.createElement('canvas'), tctx = tiny.getContext('2d')
 tiny.width = 27; tiny.height = 48
-function drawPost(ctx, bitmap, gw, gh, view) {
+function drawPost(ctx, image, w, h, view) {
   ctx.fillStyle = '#000'
   ctx.fillRect(0, 0, OUT_W, OUT_H)
-  const s = Math.max(tiny.width / gw, tiny.height / gh)
+  const s = Math.max(tiny.width / w, tiny.height / h)
   tctx.clearRect(0, 0, tiny.width, tiny.height)
-  tctx.drawImage(bitmap, (tiny.width - gw * s) / 2, (tiny.height - gh * s) / 2, gw * s, gh * s)
+  tctx.drawImage(image, (tiny.width - w * s) / 2, (tiny.height - h * s) / 2, w * s, h * s)
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(tiny, 0, 0, OUT_W, OUT_H) // upscaling a tiny copy is the blur; works in every browser
   ctx.fillStyle = 'rgba(0,0,0,0.35)'
   ctx.fillRect(0, 0, OUT_W, OUT_H)
-  const r = placeGif(gw, gh, view)
+  const r = placeGif(w, h, view)
   ctx.save()
   ctx.beginPath()
   ctx.rect(0, STRIP.y, OUT_W, STRIP.h)
   ctx.clip()
-  ctx.drawImage(bitmap, r.x, r.y, r.w, r.h)
+  ctx.drawImage(image, r.x, r.y, r.w, r.h)
   ctx.restore()
 }
 
@@ -147,9 +173,8 @@ const previews = PHONES.map(({ w, label }) => {
   return { canvas, slice: bannerSlice(w) }
 })
 
-function render(bitmap) {
-  const { gw, gh } = state.gif
-  drawPost(postCtx, bitmap, gw, gh, state.view)
+function render(image) {
+  drawPost(postCtx, image, state.source.width, state.source.height, state.view)
   ectx.drawImage(post, 0, 0, editor.width, editor.height)
   const k = editor.height / OUT_H
   ectx.strokeStyle = '#fff'
@@ -161,19 +186,52 @@ function render(bitmap) {
   for (const p of previews) p.canvas.getContext('2d').drawImage(post, 0, p.slice.y, OUT_W, p.slice.h, 0, 0, p.canvas.width, p.canvas.height)
 }
 
-let start = performance.now(), shown = -1, dirty = false
-function tick(now) {
-  requestAnimationFrame(tick)
-  const gif = state.gif
-  if (!gif) return
-  const total = gif.frames.reduce((n, f) => n + f.delay, 0)
-  let t = (now - start) % total, i = 0
-  while (t >= gif.frames[i].delay) t -= gif.frames[i++].delay
-  if (i === shown && !dirty) return
-  shown = i; dirty = false
-  render(gif.frames[i].bitmap)
+// The player walks the steps in real time, forever. A frame from `frames()` is only valid until the
+// next is requested, so the reader copies up to AHEAD of them out ahead of time into its own canvases.
+const AHEAD = 4
+let player, shown = null, playheadTime = 0 // shown: the frame on screen, kept so view changes redraw at once
+const redraw = () => shown && render(shown)
+
+function play() {
+  player?.abort()
+  shown = null
+  if (!state.source) return
+  player = new AbortController()
+  run(state.source, state.source.steps(state.sel, state.speed, state.bounce), player.signal).catch(e => console.error(e))
 }
-requestAnimationFrame(tick)
+
+async function run(source, steps, signal) {
+  const pool = Array.from({ length: AHEAD + 1 }, () => document.createElement('canvas')), ready = []
+  let wake = () => {} // resolves whoever waits: the reader for room, or the player for a frame (never both)
+  const nap = () => new Promise(r => wake = r)
+  signal.addEventListener('abort', () => wake(), { once: true })
+
+  ;(async () => {
+    for (let n = 0, more = true; more && !signal.aborted; ) { // more: stop if a pass yields nothing
+      more = false
+      for await (const image of source.frames(steps, signal)) {
+        while (ready.length >= AHEAD && !signal.aborted) await nap()
+        if (signal.aborted) return
+        const c = pool[n++ % pool.length]
+        c.width = image.width; c.height = image.height // also clears it
+        c.getContext('2d').drawImage(image, 0, 0)
+        ready.push(c); more = true; wake()
+      }
+    }
+  })().catch(e => console.error(e))
+
+  for (let i = 0, due = performance.now(); ; i = (i + 1) % steps.length) {
+    while (!ready.length && !signal.aborted) await nap()
+    if (signal.aborted) return
+    shown = ready.shift(); wake()
+    playheadTime = steps[i].t
+    render(shown)
+    const now = performance.now()
+    if (now - due > steps[i].dur) due = now // fell behind (slow decoding): carry on from here, don't rush
+    due += steps[i].dur
+    await new Promise(r => setTimeout(r, due - now))
+  }
+}
 
 // --- export ---
 const NO_VIDEO = "This browser can't make video. Try Chrome, or Safari on iOS 16.4+."
@@ -188,11 +246,11 @@ async function pickConfig() {
   return null
 }
 
-// Whole GIF loops until at least 3s (TikTok's minimum), each frame composed exactly like the previews.
-async function exportVideo(gif, view, onProgress) {
+// Whole repeats of the steps until at least 3s (TikTok's minimum), each frame composed exactly like the previews.
+async function exportVideo(source, steps, view, onProgress) {
   const config = await pickConfig()
   if (!config) throw new Error(NO_VIDEO)
-  const n = loopCount(gif.frames.reduce((t, f) => t + f.delay, 0)) * gif.frames.length
+  const loops = loopCount(stepsDuration(steps)), n = loops * steps.length
   const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')
   canvas.width = OUT_W; canvas.height = OUT_H
 
@@ -208,19 +266,20 @@ async function exportVideo(gif, view, onProgress) {
     },
     error(e) { failed = e },
   })
-  let ms = 0
+  let ms = 0, i = 0
   try {
     encoder.configure(config)
-    for (let i = 0; i < n; i++) {
-      if (failed) throw failed
-      const f = gif.frames[i % gif.frames.length]
-      drawPost(ctx, f.bitmap, gif.gw, gif.gh, view)
-      const frame = new VideoFrame(canvas, { timestamp: ms * 1000, duration: f.delay * 1000 })
-      try { encoder.encode(frame, { keyFrame: i % 30 === 0 }) } finally { frame.close() }
-      ms += f.delay
-      while (encoder.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5))
-      onProgress(i + 1, n)
-    }
+    for (let loop = 0; loop < loops; loop++)
+      for await (const image of source.frames(steps, new AbortController().signal)) { // never cancelled
+        if (failed) throw failed
+        const { dur } = steps[i % steps.length]
+        drawPost(ctx, image, source.width, source.height, view)
+        const frame = new VideoFrame(canvas, { timestamp: ms * 1000, duration: dur * 1000 })
+        try { encoder.encode(frame, { keyFrame: i % 30 === 0 }) } finally { frame.close() }
+        ms += dur; i++
+        while (encoder.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5))
+        onProgress(i, n)
+      }
     await encoder.flush()
     if (failed || !avcC) throw failed ?? new Error('encoder produced no decoder config')
   } catch (e) {
@@ -231,7 +290,7 @@ async function exportVideo(gif, view, onProgress) {
   }
   if (chunks.some((c, i) => i && c.ts <= chunks[i - 1].ts)) throw new Error('Encoder reordered frames, not supported yet.')
   const samples = chunks.map((c, i) => ({ ...c, dur: ((chunks[i + 1]?.ts ?? ms * 1000) - c.ts) / 1000 }))
-  return mux(samples, avcC, OUT_W, OUT_H)
+  return new Blob(muxParts(samples, avcC, OUT_W, OUT_H), { type: 'video/mp4' })
 }
 
 let videoUrl, exporting = false
@@ -241,9 +300,11 @@ const lock = on => { exporting = on; for (const id of ['pick', 'zoom', 'fit', 'f
 $('export').onclick = async () => {
   hideResult()
   lock(true)
+  player?.abort() // pause the preview while exporting
   try {
-    const bytes = await exportVideo(state.gif, state.view, (done, n) => status(`Making video… ${done}/${n}`))
-    const file = new File([bytes], 'tiktok-banner.mp4', { type: 'video/mp4' })
+    const { source, sel, speed, bounce, view } = state
+    const blob = await exportVideo(source, source.steps(sel, speed, bounce), view, (done, n) => status(`Making video… ${done}/${n}`))
+    const file = new File([blob], 'tiktok-banner.mp4', { type: 'video/mp4' })
     if (videoUrl) URL.revokeObjectURL(videoUrl)
     $('download').href = videoUrl = URL.createObjectURL(file)
     $('download').hidden = false
@@ -255,32 +316,33 @@ $('export').onclick = async () => {
     status(e.message)
   } finally {
     lock(false)
+    play()
   }
 }
 
 // --- editing ---
 function setView(v) {
-  const { gw, gh } = state.gif
+  const { width, height } = state.source
   hideResult() // a finished video no longer matches the editor
-  state.view = clampView(v, gw, gh)
-  const { fit, max } = scaleRange(gw, gh)
+  state.view = clampView(v, width, height)
+  const { fit, max } = scaleRange(width, height)
   $('zoom').value = Math.round(1000 * Math.log(state.view.scale / fit) / Math.log(max / fit))
-  dirty = true
+  redraw()
 }
 $('zoom').oninput = () => {
-  const { fit, max } = scaleRange(state.gif.gw, state.gif.gh)
+  const { fit, max } = scaleRange(state.source.width, state.source.height)
   setView({ ...state.view, scale: fit * (max / fit) ** ($('zoom').value / 1000) })
 }
 // Fit and Fill also recentre, so they always show what their names promise.
-$('fit').onclick = () => setView({ ...defaultView(state.gif.gw, state.gif.gh), scale: scaleRange(state.gif.gw, state.gif.gh).fit })
-$('fill').onclick = () => setView(defaultView(state.gif.gw, state.gif.gh))
+$('fit').onclick = () => setView({ ...defaultView(state.source.width, state.source.height), scale: scaleRange(state.source.width, state.source.height).fit })
+$('fill').onclick = () => setView(defaultView(state.source.width, state.source.height))
 
 const move = (dx, dy) => setView({ ...state.view, cx: state.view.cx + dx, cy: state.view.cy + dy })
 
 // One finger drags; any other pointer is ignored, so a pinch attempt can't make the GIF jump.
 let drag = null
 editor.onpointerdown = e => {
-  if (!state.gif || exporting || drag) return
+  if (!state.source || exporting || drag) return
   drag = { id: e.pointerId, x: e.clientX, y: e.clientY }
   try { editor.setPointerCapture(e.pointerId) } catch {} // pointer may already be gone
 }
@@ -295,7 +357,7 @@ editor.onpointerup = editor.onpointercancel = e => { if (drag?.id === e.pointerI
 const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
 editor.onkeydown = e => {
   const d = ARROWS[e.key]
-  if (!d || !state.gif || exporting) return
+  if (!d || !state.source || exporting) return
   e.preventDefault()
   const step = e.shiftKey ? 50 : 10 // output px
   move(d[0] * step, d[1] * step)
@@ -306,11 +368,11 @@ $('pick').onchange = async () => {
   if (!file) return
   status('Reading GIF…')
   try {
-    const gif = await decodeGif(await file.arrayBuffer())
-    state.gif?.frames.forEach(f => f.bitmap.close())
-    state.gif = gif
-    setView(defaultView(gif.gw, gif.gh))
-    start = performance.now(); shown = -1
+    const source = await openGif(await file.arrayBuffer(), file.name), old = state.source
+    Object.assign(state, { source, sel: defaultTrim(source.duration), speed: 1, bounce: false, windowStart: 0 })
+    play() // stops the old source's player before it's closed
+    old?.close()
+    setView(defaultView(source.width, source.height))
     $('work').hidden = false
     status(`${file.name}: drag the GIF to position it, use the slider to zoom.`)
   } catch (e) {
