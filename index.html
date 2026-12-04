@@ -20,6 +20,11 @@
   figcaption { font-size: .85rem; opacity: .75; }
   canvas.preview { display: block; width: 100%; height: auto; border-radius: 6px; background: #000; }
   .hint { font-size: .85rem; opacity: .75; }
+  .out { display: flex; flex-wrap: wrap; gap: 8px; max-width: 320px; }
+  .btn { display: inline-block; padding: .5rem .9rem; border: 1px solid var(--line); border-radius: 8px; color: inherit; text-decoration: none; }
+  .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .howto { max-width: 320px; font-size: .9rem; }
 </style>
 </head>
 <body>
@@ -37,13 +42,19 @@
       <button id="fill" type="button">Fill</button>
     </div>
     <p class="hint">Solid lines: the full banner on small phones. Dashed: the part every phone shows.</p>
+    <div class="out">
+      <button id="export" type="button" class="primary">Make video</button>
+      <button id="share" type="button" class="primary" hidden>Save video</button>
+      <a id="download" class="btn" download="tiktok-banner.mp4" hidden>Download video</a>
+    </div>
+    <p class="howto">Post this video publicly → Edit profile → background → pick the video → leave the slider in the middle</p>
   </section>
   <section id="previews" aria-label="Banner on different phones"></section>
 </div>
 
 <script type="module">
 import { parseGIF, decompressFrames } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
-import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay } from './banner.js'
+import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, mux } from './banner.js'
 
 const $ = id => document.getElementById(id)
 const status = s => $('status').textContent = s
@@ -146,9 +157,84 @@ function tick(now) {
 }
 requestAnimationFrame(tick)
 
+// --- export ---
+const NO_VIDEO = "This browser can't make video. Try Chrome, or Safari on iOS 16.4+."
+
+async function pickConfig() {
+  if (!('VideoEncoder' in window)) return null
+  for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42e028']) {
+    const config = { codec, width: OUT_W, height: OUT_H, bitrate: 8_000_000, framerate: 30, avc: { format: 'avc' } }
+    try { if ((await VideoEncoder.isConfigSupported(config)).supported) return config } catch {}
+  }
+  return null
+}
+
+// Whole GIF loops until at least 3s (TikTok's minimum), each frame composed exactly like the previews.
+async function exportVideo(gif, view, onProgress) {
+  const config = await pickConfig()
+  if (!config) throw new Error(NO_VIDEO)
+  const n = loopCount(gif.frames.reduce((t, f) => t + f.delay, 0)) * gif.frames.length
+  const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d')
+  canvas.width = OUT_W; canvas.height = OUT_H
+
+  const chunks = []
+  let avcC, failed
+  const encoder = new VideoEncoder({
+    output(chunk, meta) {
+      const d = meta?.decoderConfig?.description
+      if (d) avcC = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength).slice() : new Uint8Array(d)
+      const data = new Uint8Array(chunk.byteLength)
+      chunk.copyTo(data)
+      chunks.push({ data, key: chunk.type === 'key', ts: chunk.timestamp })
+    },
+    error(e) { failed = e },
+  })
+  encoder.configure(config)
+  let ms = 0
+  for (let i = 0; i < n; i++) {
+    const f = gif.frames[i % gif.frames.length]
+    drawPost(ctx, f.bitmap, gif.gw, gif.gh, view)
+    const frame = new VideoFrame(canvas, { timestamp: ms * 1000, duration: f.delay * 1000 })
+    encoder.encode(frame, { keyFrame: i % 30 === 0 })
+    frame.close()
+    ms += f.delay
+    while (encoder.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5))
+    onProgress(i + 1, n)
+  }
+  await encoder.flush()
+  encoder.close()
+  if (failed) throw failed
+  if (chunks.some((c, i) => i && c.ts <= chunks[i - 1].ts)) throw new Error('Encoder reordered frames, not supported yet.')
+  const samples = chunks.map((c, i) => ({ ...c, dur: ((chunks[i + 1]?.ts ?? ms * 1000) - c.ts) / 1000 }))
+  return mux(samples, avcC, OUT_W, OUT_H)
+}
+
+let videoUrl
+const hideResult = () => { $('share').hidden = $('download').hidden = true }
+$('export').onclick = async () => {
+  hideResult()
+  $('export').disabled = true
+  try {
+    const bytes = await exportVideo(state.gif, state.view, (done, n) => status(`Making video… ${done}/${n}`))
+    const file = new File([bytes], 'tiktok-banner.mp4', { type: 'video/mp4' })
+    if (videoUrl) URL.revokeObjectURL(videoUrl)
+    $('download').href = videoUrl = URL.createObjectURL(file)
+    $('download').hidden = false
+    $('share').hidden = !navigator.canShare?.({ files: [file] })
+    $('share').onclick = () => navigator.share({ files: [file] }).catch(e => e.name !== 'AbortError' && status('Share failed: ' + e.message))
+    status('Video ready. Save it, then post it on TikTok.')
+  } catch (e) {
+    console.error(e)
+    status(e.message)
+  } finally {
+    $('export').disabled = false
+  }
+}
+
 // --- editing ---
 function setView(v) {
   const { gw, gh } = state.gif
+  hideResult() // a finished video no longer matches the editor
   state.view = clampView(v, gw, gh)
   const { fit, max } = scaleRange(gw, gh)
   $('zoom').value = Math.round(1000 * Math.log(state.view.scale / fit) / Math.log(max / fit))
