@@ -57,7 +57,7 @@
 <h1>TikTok Banner Maker</h1>
 <p>Turn a GIF into a video for your animated TikTok profile banner. Everything happens on your device.</p>
 <input type="file" id="pick" accept="image/gif,video/*">
-<form id="link-row"><input type="url" id="link" placeholder="Paste a GIPHY, Tenor or video link" aria-label="Link"><button id="load-link">Load</button></form>
+<form id="link-row" novalidate><input type="url" id="link" placeholder="Paste a GIPHY, Tenor or video link" aria-label="Link"><button id="load-link">Load</button></form>
 <p id="status" role="status"></p>
 
 <div class="work" id="work" hidden>
@@ -630,7 +630,9 @@ async function loadLink(text) {
   } finally {
     lock(false)
   }
-  await loadBlob(blob, decodeURIComponent(new URL(r.url).pathname.split('/').filter(Boolean).pop() || 'link'))
+  let name = new URL(r.url).pathname.split('/').filter(Boolean).pop() || 'link'
+  try { name = decodeURIComponent(name) } catch {} // malformed % escape: keep the raw segment
+  await loadBlob(blob, name)
 }
 
 $('pick').onchange = () => { const f = $('pick').files[0]; if (f) loadBlob(f, f.name) }

@@ -102,7 +102,10 @@ test('drop and link loading are ignored while exporting', async ({ page }) => {
   await expect(page.locator('#load-link')).toBeDisabled()
   await fire(page, 'drop', 'red.gif', 'image/gif')
   await pasteText(page, GIPHY)
-  await page.evaluate(() => { $link.value = 'x' }).catch(() => {})
+  await page.fill('#link', GIPHY, { force: true }).catch(() => {})
+  await page.locator('#load-link').click({ force: true, noWaitAfter: true })
+  await page.locator('#link').press('Enter').catch(() => {})
+  await expect(status(page)).toContainText('Making video')
   await page.locator('#download:not([hidden])').waitFor()
   await expect(status(page)).toHaveText('Video ready. Save it, then post it on TikTok.')
   const f = join(tmpdir(), `tiktok-banner-${process.pid}-input.mp4`)
@@ -113,4 +116,18 @@ test('drop and link loading are ignored while exporting', async ({ page }) => {
 test('link box fits a phone', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 800 })
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+test('non-link text shows the copy, not a browser bubble', async ({ page }) => {
+  await page.fill('#link', 'not a link')
+  await page.click('#load-link')
+  await expect(status(page)).toHaveText("That doesn't look like a link.")
+})
+test('a malformed % escape in the link still loads', async ({ page }) => {
+  const errors = []
+  page.on('pageerror', e => errors.push(e))
+  await page.route('https://example.com/**', r => r.fulfill({ body: readFileSync(DIR + 'red.gif'), contentType: 'image/gif', headers: { 'access-control-allow-origin': '*' } }))
+  await page.fill('#link', 'https://example.com/a%zz.gif')
+  await page.click('#load-link')
+  await expect(status(page)).toContainText('a%zz.gif')
+  expect(errors).toEqual([])
 })
