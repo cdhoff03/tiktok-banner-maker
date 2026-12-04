@@ -128,3 +128,22 @@ test("rapid control changes don't break video preview", async ({ page }) => {
   expect(Math.max(...(await px(page, '#editor', 0.5, 0.5)).slice(0, 3))).toBeGreaterThan(40)
   expect(errors).toEqual([])
 })
+
+// Plain copy, never decoder internals. HEIC is an iPhone's default photo format; Mediabunny takes it for an MP4.
+for (const name of ['photo.heic', 'truncated.mp4'])
+  test(`${name} asks for a GIF or a video`, async ({ page }) => {
+    await page.setInputFiles('#pick', DIR + name)
+    await expect(page.locator('#status')).toHaveText(`${name}: Choose a GIF or a video.`)
+  })
+
+test('releasing Where restarts the player, even back where it started', async ({ page }) => {
+  await load(page, 'long.mp4')
+  await page.locator('#where').evaluate(el => {
+    for (const v of [5, 0]) { el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })) }
+    el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })) // no change event: the value ends where it began
+  })
+  const x = async () => (await page.locator('#trim-playhead').boundingBox()).x
+  const before = await x()
+  await page.waitForTimeout(1000)
+  expect(await x()).toBeGreaterThan(before)
+})

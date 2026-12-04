@@ -174,7 +174,8 @@ async function openVideo(blob, name) {
   const mb = await loadMediabunny()
   const input = new mb.Input({ formats: mb.ALL_FORMATS, source: new mb.BlobSource(blob) })
   try {
-    const track = await input.getPrimaryVideoTrack()
+    // Anything Mediabunny can't make sense of (other files, HEIC photos it takes for MP4s, truncated videos) gets plain copy.
+    const track = await input.getPrimaryVideoTrack().catch(e => { throw new Error('Choose a GIF or a video.', { cause: e }) })
     if (!track) throw new Error('That file has no video.')
     if (!await track.canDecode()) throw new Error(UNSUPPORTED)
     const width = await track.getDisplayWidth(), height = await track.getDisplayHeight() // rotation applied
@@ -227,7 +228,7 @@ async function openVideo(blob, name) {
     }
   } catch (e) {
     input.dispose()
-    throw e instanceof mb.UnsupportedInputFormatError ? new Error('Choose a GIF or a video.') : e
+    throw e
   }
 }
 
@@ -556,7 +557,7 @@ for (const [id, moved] of [['trim-start', 'start'], ['trim-end', 'end'], ['trim-
   }
 }
 
-// Dragging Where previews; the player restarts on release.
+// Dragging Where previews; letting go restarts the player. `change` alone misses a drag that ends where it began.
 $('where').oninput = () => {
   if (exporting) return
   player?.abort()
@@ -565,7 +566,9 @@ $('where').oninput = () => {
   setSel({ start: start + d, end: end + d }, 'both')
   preview(state.sel.start)
 }
-$('where').onchange = () => { if (!exporting) play() }
+$('where').onchange = $('where').onpointerup = $('where').onpointercancel = $('where').onkeyup = () => {
+  if (!exporting && player?.signal.aborted) play() // only if Where paused it, so one release restarts once
+}
 for (const b of document.querySelectorAll('[data-speed]')) b.onclick = () => {
   if (exporting) return
   hideResult(); state.speed = +b.dataset.speed; updateTrim(); play()

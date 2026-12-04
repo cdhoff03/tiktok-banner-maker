@@ -42,4 +42,9 @@ export default function setup() {
     writeFileSync(DIR + 'mixed.gif', buf)
   }
   if (!existsSync(DIR + 'bad.gif')) writeFileSync(DIR + 'bad.gif', 'not a gif')
+  // photo.heic: how an iPhone photo starts (ftyp brand heic, a meta box, no moov). Mediabunny reads it as an MP4.
+  const box = (type, body) => Buffer.concat([Buffer.from([0, 0, 0, 8 + body.length]), Buffer.from(type), body])
+  if (!existsSync(DIR + 'photo.heic')) writeFileSync(DIR + 'photo.heic', Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0mif1heic')), box('meta', Buffer.alloc(4)), box('mdat', Buffer.alloc(64))]))
+  // truncated.mp4: the first half of clip.mp4, which loses the moov box at its end
+  if (!existsSync(DIR + 'truncated.mp4')) { const buf = readFileSync(DIR + 'clip.mp4'); writeFileSync(DIR + 'truncated.mp4', buf.subarray(0, buf.length >> 1)) }
 }
