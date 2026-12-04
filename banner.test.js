@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bannerSlice, scaleRange, defaultView, placeGif, clampView, frameDelay, loopCount, mux } from './banner.js'
+import { bannerSlice, scaleRange, defaultView, placeGif, clampView, frameDelay, loopCount, mux, muxParts, MAX_SEL, defaultTrim, clampTrim, gifSteps, videoSteps, stepsDuration } from './banner.js'
 
 test('banner slices', () => {
   assert.deepEqual(bannerSlice(360), { y: 729, h: 462 })
@@ -80,4 +80,67 @@ test('mux writes a consistent MP4', () => {
   assert.deepEqual([u32(mvhd + 12), u32(mvhd + 16)], [1000, 250])
   const [tkhd] = findBox(mp4, ['moov', 'trak', 'tkhd'])
   assert.deepEqual([u32(tkhd + 76), u32(tkhd + 80)], [1080 * 65536, 1920 * 65536])
+})
+
+const near = (a, b) => Math.abs(a - b) < 1e-9
+const trimIs = (got, [s, e]) => assert.ok(near(got.start, s) && near(got.end, e), JSON.stringify(got) + ' != ' + [s, e])
+const ts = steps => steps.map(x => x.t)
+const durs = steps => steps.map(x => x.dur)
+
+test('defaultTrim', () => {
+  assert.deepEqual(defaultTrim(5), { start: 0, end: 5 })
+  assert.deepEqual(defaultTrim(100), { start: 0, end: MAX_SEL })
+})
+
+test('clampTrim', () => {
+  const c = (a, b, lo, hi, m, how) => clampTrim({ start: a, end: b }, lo, hi, m, how)
+  trimIs(c(2, 5, 0, 10, .1, 'end'), [2, 5])
+  trimIs(c(10, 50, 0, 100, .1, 'end'), [20, 50])
+  trimIs(c(5, 50, 0, 100, .1, 'start'), [5, 35])
+  trimIs(c(4, 4.05, 0, 10, .1, 'end'), [4, 4.1])
+  trimIs(c(4, 4.05, 0, 10, .1, 'start'), [3.95, 4.05])
+  trimIs(c(8, 12, 0, 10, .1, 'both'), [6, 10])
+  trimIs(c(-1, 3, 0, 10, .1, 'start'), [0, 3])
+  trimIs(c(0, 1, 0, 0.05, .1, 'end'), [0, 0.05])
+})
+
+test('gifSteps', () => {
+  const g = (d, a, b, sp, bn) => gifSteps(d, a, b, sp, bn)
+  const four = [100, 100, 100, 100]
+  assert.ok(ts(g(four, .1, .35, 1, false)).every((t, i) => near(t, [.1, .2, .3][i])))
+  assert.deepEqual(durs(g(four, .1, .35, 1, false)), [100, 100, 100])
+  assert.deepEqual(durs(g(four, .1, .35, 2, false)), [50, 50, 50])
+  const b = ts(g(four, .1, .35, 1, true))
+  assert.ok(b.length === 4 && b.every((t, i) => near(t, [.1, .2, .3, .2][i])))
+  assert.equal(g([100], 0, .1, 1, true).length, 1)
+  const m = g([20, 20, 20, 20], 0, 1, 2, false)
+  assert.deepEqual(durs(m), [20, 20])
+  assert.ok(near(m[1].t, .04))
+  assert.deepEqual(g([20, 20, 20], 0, 1, 2, false), [{ t: 0, dur: 30 }])
+  assert.deepEqual(durs(g([100, 100, 100], 0, 1, 1.5, false)), [67, 66, 67])
+})
+
+test('videoSteps', () => {
+  const v = videoSteps(0, 1, 1, false)
+  assert.equal(v.length, 30)
+  assert.ok(near(v[1].t, 1 / 30))
+  assert.equal(stepsDuration(v), 1000)
+  const f = videoSteps(0, 1, 2, false)
+  assert.equal(f.length, 15)
+  assert.equal(stepsDuration(f), 500)
+  const b = videoSteps(0, .2, 1, true)
+  assert.equal(b.length, 10)
+  assert.ok(ts(b).every((t, i) => near(t, [0, 1, 2, 3, 4, 5, 4, 3, 2, 1][i] / 30)))
+  assert.ok(b.every(x => Number.isInteger(x.dur)))
+})
+
+test('muxParts', () => {
+  const s = [{ data: new Uint8Array([1, 2, 3]), key: true, dur: 100 }, { data: new Uint8Array([4, 5]), key: false, dur: 100 }, { data: new Uint8Array([6]), key: false, dur: 50 }]
+  const avcC = new Uint8Array([1, 100, 0, 40, 255])
+  const parts = muxParts(s, avcC, 1080, 1920)
+  assert.equal(parts.length, s.length + 3)
+  assert.equal(parts[2], s[0].data)
+  const flat = []
+  for (const p of parts) flat.push(...p)
+  assert.deepEqual(flat, [...mux(s, avcC, 1080, 1920)])
 })

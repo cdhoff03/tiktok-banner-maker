@@ -62,7 +62,7 @@ const full = (type, flags, ...parts) => box(type, u32(flags), ...parts) // versi
 const matrix = cat([0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].map(u32))
 
 // samples: H.264 chunks in presentation order (no B-frames), dur in ms.
-export function mux(samples, avcC, w, h) {
+export function muxParts(samples, avcC, w, h) {
   const ftyp = box('ftyp', str('isom'), u32(512), str('isomiso2avc1mp41'))
   const mdatStart = ftyp.length + 8
   const dur = samples.reduce((n, s) => n + s.dur, 0)
@@ -84,5 +84,60 @@ export function mux(samples, avcC, w, h) {
         full('stco', 0, u32(1), u32(mdatStart))))))
 
   const mvhd = full('mvhd', 0, u32(0), u32(0), u32(1000), u32(dur), u32(0x10000), u16(0x100), zeros(10), matrix, zeros(24), u32(2))
-  return cat([ftyp, box('mdat', ...samples.map(s => s.data)), box('moov', mvhd, trak)])
+  const mdatSize = 8 + samples.reduce((n, s) => n + s.data.length, 0)
+  return [ftyp, cat([u32(mdatSize), str('mdat')]), ...samples.map(s => s.data), box('moov', mvhd, trak)]
 }
+
+export const mux = (samples, avcC, w, h) => cat(muxParts(samples, avcC, w, h))
+
+export const MAX_SEL = 30, WINDOW = 60, FPS = 30, SPEEDS = [0.5, 1, 1.5, 2]
+
+export const defaultTrim = duration => ({ start: 0, end: Math.min(duration, MAX_SEL) })
+
+// Keep the selection inside [lo, hi]; the edge named by `moved` wins, the other follows past MAX_SEL.
+export function clampTrim({ start, end }, lo, hi, minLen, moved) {
+  if (hi - lo < minLen) return { start: lo, end: hi }
+  if (moved === 'both') {
+    const len = Math.min(end - start, hi - lo), s = clamp(start, lo, hi - len)
+    return { start: s, end: s + len }
+  }
+  let s = clamp(start, lo, hi), e = clamp(end, lo, hi)
+  if (moved === 'start') {
+    s = Math.max(lo, Math.min(s, e - minLen)); e = Math.max(e, s + minLen)
+    if (e - s > MAX_SEL) e = s + MAX_SEL
+  } else {
+    e = Math.min(hi, Math.max(e, s + minLen)); s = Math.min(s, e - minLen)
+    if (e - s > MAX_SEL) s = e - MAX_SEL
+  }
+  return { start: s, end: e }
+}
+
+// items: [{ t, d }] with float d (ms) -> bounce, then integer durs from rounded cumulative ends.
+function finishSteps(items, bounce) {
+  const all = bounce ? [...items, ...items.slice(1, -1).reverse()] : items
+  let cum = 0, prev = 0
+  return all.map(({ t, d }) => { cum += d; const r = Math.round(cum); const dur = r - prev; prev = r; return { t, dur } })
+}
+
+export function gifSteps(delays, start, end, speed, bounce) {
+  const groups = []
+  let at = 0, acc = null
+  for (const ms of delays) {
+    const t = at / 1000
+    at += ms
+    if (t < start || t >= end) continue
+    if (!acc) groups.push(acc = { t, d: 0 })
+    acc.d += ms / speed
+    if (acc.d >= 17) acc = null
+  }
+  if (acc && groups.length > 1) { groups.pop(); groups.at(-1).d += acc.d } // short tail joins previous
+  return finishSteps(groups, bounce)
+}
+
+export function videoSteps(start, end, speed, bounce, fps = FPS) {
+  const items = []
+  for (let i = 0; start + i * speed / fps < end - 1e-9; i++) items.push({ t: start + i * speed / fps, d: 1000 / fps })
+  return finishSteps(items, bounce)
+}
+
+export const stepsDuration = steps => steps.reduce((n, s) => n + s.dur, 0)
