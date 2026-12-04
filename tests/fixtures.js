@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 
 export const DIR = new URL('./.fixtures/', import.meta.url).pathname
 
-const gifs = {
+const h264 = ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']
+
+// In order: later entries may read earlier ones.
+const files = {
   'red.gif': ['-f', 'lavfi', '-i', 'color=red:s=200x100:r=4', '-t', '0.5'],
   'red1.gif': ['-f', 'lavfi', '-i', 'color=red:s=200x100:r=25', '-frames:v', '1'],
   'tall.gif': ['-f', 'lavfi', '-i', 'color=blue:s=50x400:r=4', '-t', '0.5'],
@@ -13,11 +16,22 @@ const gifs = {
   'forty.gif': ['-f', 'lavfi', '-i', 'color=green:s=16x16:r=2', '-t', '40'],
   'seventy.gif': ['-f', 'lavfi', '-i', 'color=green:s=16x16:r=1', '-t', '70'],
   'big.gif': ['-f', 'lavfi', '-i', 'testsrc=size=1080x1080:rate=25', '-t', '2'],
+  'clip.mp4': ['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=30', '-t', '5', ...h264, '-g', '60'],
+  // Starts at video black (Y 16): limited-range H.264 shows every Y <= 16 as black, so N*4 alone repeats frames 0-4
+  'counter.mp4': ['-f', 'lavfi', '-i', 'color=black:s=160x120:r=30', '-t', '2', '-vf', "geq=lum='min(255,16+N*4)':cb=128:cr=128", ...h264, '-g', '30'],
+  'offset.mp4': ['-i', DIR + 'clip.mp4', '-c', 'copy', '-output_ts_offset', '1.5'],
+  'upright.mp4': ['-f', 'lavfi', '-i', 'color=blue:s=320x240:r=30', '-t', '1', '-vf', 'drawbox=x=0:y=0:w=320:h=120:color=red:t=fill', ...h264],
+  // -display_rotation is counter-clockwise: players show red on the left, blue on the right
+  'rotated.mp4': ['-display_rotation', '90', '-i', DIR + 'upright.mp4', '-c', 'copy'],
+  'long.mp4': ['-f', 'lavfi', '-i', 'color=gray:s=64x48:r=5', '-t', '180', ...h264],
+  'mpeg4.mp4': ['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=30', '-t', '1', '-c:v', 'mpeg4'],
+  'audio.m4a': ['-f', 'lavfi', '-i', 'sine', '-t', '2'],
+  'clip.webm': ['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=30', '-t', '2', '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuv420p'],
 }
 
 export default function setup() {
   mkdirSync(DIR, { recursive: true })
-  for (const [name, args] of Object.entries(gifs))
+  for (const [name, args] of Object.entries(files))
     if (!existsSync(DIR + name)) execFileSync('ffmpeg', ['-v', 'error', ...args, DIR + name])
   // mixed.gif: a red frame of 0.1 s then a blue frame of 2 s (ffmpeg can't set uneven delays, so patch them in)
   if (!existsSync(DIR + 'mixed.gif')) {

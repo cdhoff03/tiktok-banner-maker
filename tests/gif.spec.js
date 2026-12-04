@@ -30,7 +30,7 @@ test('tall GIF at Fill covers every preview', async ({ page }) => {
 
 test('bad file shows error, page recovers', async ({ page }) => {
   await page.setInputFiles('#pick', new URL('./.fixtures/bad.gif', import.meta.url).pathname)
-  await expect(page.locator('#status')).toContainText("isn't a GIF")
+  await expect(page.locator('#status')).toContainText('Choose a GIF or a video.') // its bytes aren't GIF8, so it's tried as a video
   await load(page, 'red.gif')
   expect(isRed(await px(page, '#editor', 0.5, 0.5))).toBe(true)
 })

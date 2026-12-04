@@ -53,7 +53,7 @@
 <body>
 <h1>TikTok Banner Maker</h1>
 <p>Turn a GIF into a video for your animated TikTok profile banner. Everything happens on your device.</p>
-<input type="file" id="pick" accept="image/gif">
+<input type="file" id="pick" accept="image/gif,video/*">
 <p id="status" role="status"></p>
 
 <div class="work" id="work" hidden>
@@ -95,7 +95,7 @@
 
 <script type="module">
 import { parseGIF, decompressFrame } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
-import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, muxParts, gifSteps, defaultTrim, stepsDuration, clampTrim, WINDOW } from './banner.js'
+import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, muxParts, gifSteps, videoSteps, defaultTrim, stepsDuration, clampTrim, WINDOW } from './banner.js'
 
 const $ = id => document.getElementById(id)
 const status = s => $('status').textContent = s
@@ -162,6 +162,83 @@ async function openGif(buf, name) {
   }
 }
 
+// --- video sources (Mediabunny, loaded on the first video so GIF users never download it) ---
+const UNSUPPORTED = "This video's format isn't supported in this browser. Try Safari, or convert it to an H.264 MP4."
+// ponytail: decoded frames one frames() call holds while reversing; bounds phone memory, but a chunk
+// longer than this (long keyframe gaps) is decoded again per slice. Raise it if reverse previews stutter.
+const SLICE = 16
+let mediabunny
+const loadMediabunny = () => mediabunny ??= import('https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm').catch(e => { mediabunny = null; throw e })
+
+async function openVideo(blob, name) {
+  const mb = await loadMediabunny()
+  const input = new mb.Input({ formats: mb.ALL_FORMATS, source: new mb.BlobSource(blob) })
+  try {
+    const track = await input.getPrimaryVideoTrack()
+    if (!track) throw new Error('That file has no video.')
+    if (!await track.canDecode()) throw new Error(UNSUPPORTED)
+    const width = await track.getDisplayWidth(), height = await track.getDisplayHeight() // rotation applied
+    const first = await track.getFirstTimestamp(), duration = await track.computeDuration() - first
+    if (!(duration > 0)) throw new Error('That file has no video.')
+    const scale = Math.min(1, 1920 / Math.max(width, height)), w = Math.round(width * scale), h = Math.round(height * scale)
+    const at = t => first + t + 1e-6 // steps count from the first frame; the nudge stops float error picking the frame before
+    return {
+      kind: 'video', name, width, height, duration, minLen: 0.1, nudge: 0.1,
+      steps: (sel, speed, bounce) => videoSteps(sel.start, sel.end, speed, bounce),
+      // Forward runs decode in order. Reverse runs go back a keyframe chunk at a time: up to SLICE frames are
+      // decoded forwards into canvases, then yielded backwards. Every call has its own decoders and canvases.
+      async *frames(steps, signal) {
+        const samples = new mb.VideoSampleSink(track), packets = new mb.EncodedPacketSink(track), canvases = []
+        const canvas = i => canvases[i] ??= Object.assign(document.createElement('canvas'), { width: w, height: h })
+        const draw = (sample, c) => { try { sample?.drawWithFit(c.getContext('2d'), { fit: 'fill' }) } finally { sample?.close() } }
+        let it // the decode in progress; aborting ends it at once, even mid-chunk
+        const stop = () => it?.return()
+        signal.addEventListener('abort', stop)
+        try {
+          for (let i = 0; i < steps.length && !signal.aborted; ) {
+            const fwd = !(steps[i + 1]?.t < steps[i].t)
+            let j = i + 1
+            while (j < steps.length && (steps[j].t >= steps[j - 1].t) === fwd) j++
+            const ts = steps.slice(i, j).map(s => at(s.t))
+            i = j
+            if (fwd) {
+              for await (const s of (it = samples.samplesAtTimestamps(ts))) { draw(s, canvas(0)); yield canvas(0) }
+              continue
+            }
+            for (let a = 0; a < ts.length && !signal.aborted; ) {
+              const key = (await packets.getKeyPacket(ts[a], { metadataOnly: true }))?.timestamp ?? -Infinity
+              if (signal.aborted) return // stop() already ended the last decode; don't start another
+              let n = 1
+              while (n < SLICE && a + n < ts.length && ts[a + n] >= key) n++
+              let m = 0
+              for await (const s of (it = samples.samplesAtTimestamps(ts.slice(a, a + n).reverse()))) draw(s, canvas(m++))
+              while (m && !signal.aborted) yield canvas(--m)
+              a += n
+            }
+          }
+        } catch (e) {
+          if (!signal.aborted && !input.disposed) throw e // closed or aborted mid-decode: just stop
+        } finally {
+          signal.removeEventListener('abort', stop)
+          for (const c of canvases) c.width = c.height = 0 // frees the pixels now rather than at GC
+        }
+      },
+      close: () => input.dispose(),
+    }
+  } catch (e) {
+    input.dispose()
+    throw e instanceof mb.UnsupportedInputFormatError ? new Error('Choose a GIF or a video.') : e
+  }
+}
+
+// The content decides, not the name: GIF8 is a GIF, anything else is tried as a video.
+async function openFile(blob, name) {
+  const head = String.fromCharCode(...new Uint8Array(await blob.slice(0, 4).arrayBuffer()))
+  if (head === 'GIF8') { status('Reading GIF…'); return openGif(await blob.arrayBuffer(), name) }
+  status('Opening video…')
+  return openVideo(blob, name)
+}
+
 // Compose one 1080x1920 frame: blurred, darkened image as filler, sharp image clipped to the strip.
 const tiny = document.createElement('canvas'), tctx = tiny.getContext('2d')
 tiny.width = 27; tiny.height = 48
@@ -220,11 +297,12 @@ function render(image) {
 // next is requested, so the reader copies up to AHEAD of them out ahead of time into its own canvases.
 // The pool is shared by every run (canvas memory is scarce on iOS); an aborted run never touches it again.
 const AHEAD = 4, pool = Array.from({ length: AHEAD + 1 }, () => document.createElement('canvas'))
-let player, shown = null, playheadTime = 0 // shown: the frame on screen, kept so view changes redraw at once
+let player, previewer, shown = null, playheadTime = 0 // shown: the frame on screen, kept so view changes redraw at once
 const redraw = () => shown && render(shown)
 
 function play() {
   player?.abort()
+  previewer?.abort() // an in-flight trim preview must not paint over the restarted player
   shown = null
   if (!state.source) return
   showPlayhead(playheadTime = state.sel.start)
@@ -433,15 +511,18 @@ function setSel(next, moved) {
   updateTrim()
 }
 
-// While a handle is dragged the preview shows the frame at its time (the player is paused).
-let previewing = 0
-async function preview(t) {
-  const n = ++previewing
+// While a handle (or Where) is dragged the preview shows the frame at its time (the player is paused).
+// Each preview aborts the one before, so a fast drag never piles up video decoders.
+function preview(t) {
+  previewer?.abort()
+  const { signal } = previewer = new AbortController()
   showPlayhead(t)
-  for await (const image of state.source.frames([{ t, dur: 1 }], new AbortController().signal)) {
-    if (n === previewing) render(image)
-    break
-  }
+  ;(async () => {
+    for await (const image of state.source.frames([{ t, dur: 1 }], signal)) {
+      if (!signal.aborted) render(image)
+      break
+    }
+  })().catch(e => console.error(e))
 }
 
 let tdrag = null // one pointer at a time across all three parts
@@ -475,13 +556,16 @@ for (const [id, moved] of [['trim-start', 'start'], ['trim-end', 'end'], ['trim-
   }
 }
 
+// Dragging Where previews; the player restarts on release.
 $('where').oninput = () => {
   if (exporting) return
+  player?.abort()
   const d = +$('where').value - state.windowStart, { start, end } = state.sel
   state.windowStart += d
   setSel({ start: start + d, end: end + d }, 'both')
-  play()
+  preview(state.sel.start)
 }
+$('where').onchange = () => { if (!exporting) play() }
 for (const b of document.querySelectorAll('[data-speed]')) b.onclick = () => {
   if (exporting) return
   hideResult(); state.speed = +b.dataset.speed; updateTrim(); play()
@@ -494,16 +578,15 @@ for (const r of document.querySelectorAll('[name=loop]')) r.onchange = () => {
 $('pick').onchange = async () => {
   const file = $('pick').files[0]
   if (!file) return
-  status('Reading GIF…')
   try {
-    const source = await openGif(await file.arrayBuffer(), file.name), old = state.source
+    const source = await openFile(file, file.name), old = state.source
     Object.assign(state, { source, sel: defaultTrim(source.duration), speed: 1, bounce: false, windowStart: 0 })
     updateTrim()
     play() // stops the old source's player before it's closed
     old?.close()
     setView(defaultView(source.width, source.height))
     $('work').hidden = false
-    status(`${file.name}: drag the GIF to position it, use the slider to zoom.`)
+    status(`${file.name}: drag the ${source.kind === 'gif' ? 'GIF' : 'video'} to position it, use the slider to zoom.`)
   } catch (e) {
     console.error(e)
     status(`${file.name}: ${e.message}`)
