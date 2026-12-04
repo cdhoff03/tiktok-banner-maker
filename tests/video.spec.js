@@ -1,13 +1,11 @@
 import { test, expect } from '@playwright/test'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { DIR } from './fixtures.js'
+import { DIR, OUT } from './fixtures.js'
 import { load, px, exportVideo, probe, rgbAt, grayAt } from './helpers.js'
 
 const UNSUPPORTED = "This video's format isn't supported in this browser. Try Safari, or convert it to an H.264 MP4."
 const isRed = p => p[0] > 180 && p[1] < 80 && p[2] < 80
 const isBlue = p => p[2] > 180 && p[0] < 80 && p[1] < 80
-const out = name => join(tmpdir(), `tiktok-banner-${process.pid}-${name}.mp4`)
+const out = name => `${OUT}${name}.mp4`
 const label = page => page.locator('#trim-label')
 const press = async (page, sel, key, n) => { await page.locator(sel).focus(); for (let i = 0; i < n; i++) await page.keyboard.press(key) }
 
@@ -156,6 +154,7 @@ test('video tools fail to download: plain message', async ({ page }) => {
   await page.route(MB, r => r.abort())
   await page.setInputFiles('#pick', DIR + 'clip.mp4')
   await expect(page.locator('#status')).toHaveText(`clip.mp4: ${TOOLS}`)
+  await expect(page.locator('#pick')).toBeEnabled()
 })
 
 test('video tools retry after a failed download', async ({ page }) => {

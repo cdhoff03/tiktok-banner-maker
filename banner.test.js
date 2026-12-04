@@ -182,3 +182,8 @@ test('resolveLink', () => {
   for (const t of ['not a link', 'ftp://x/y.gif', 'https://giphy.com/gifs/'])
     assert.deepEqual(resolveLink(t), { error: "That doesn't look like a link." })
 })
+
+test('clampTrim never exceeds a non-whole-ms bound after rounding', () => {
+  const t = clampTrim({ start: 0, end: 20 }, 0.0004, 9.9996, 0.07, 'end')
+  assert.ok(t.end <= 9.9996 && t.start >= 0.0004, JSON.stringify(t))
+})

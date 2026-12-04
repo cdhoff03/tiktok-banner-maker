@@ -643,7 +643,7 @@ async function loadLink(text) {
     let res
     kick()
     try { res = await fetch(r.url, { signal: ctl.signal }) } catch { return failed() }
-    if (!res.ok || !res.body) return status(`That link didn't work (error ${res.status}). Check it, or download the file and drop it here instead.`)
+    if (!res.ok || !res.body) { ctl.abort(); return status(`That link didn't work (error ${res.status}). Check it, or download the file and drop it here instead.`) }
     if (+res.headers.get('content-length') > MAX_LINK) return tooBig()
     const chunks = []; let n = 0, shown = 0
     try {
@@ -674,6 +674,8 @@ const setDrag = on => document.body.classList.toggle('dragging', on && !exportin
 addEventListener('dragenter', e => { e.preventDefault(); depth++; setDrag(true) })
 addEventListener('dragover', e => { e.preventDefault(); setDrag(true) })
 addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; setDrag(false) } })
+const dragReset = () => { depth = 0; document.body.classList.remove('dragging') } // an unbalanced dragenter must not leave the outline stuck
+addEventListener('dragend', dragReset); addEventListener('blur', dragReset)
 addEventListener('drop', e => {
   e.preventDefault(); depth = 0; setDrag(false)
   if (exporting) return

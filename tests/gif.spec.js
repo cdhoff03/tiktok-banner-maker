@@ -1,11 +1,10 @@
 import { test, expect } from '@playwright/test'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { DIR, OUT } from './fixtures.js'
 import { load, px, exportVideo, probe, rgbAt, grayAt } from './helpers.js'
 
 const isRed = p => p[0] > 200 && p[1] < 60 && p[2] < 60
 const isBlue = p => p[2] > 200 && p[0] < 60 && p[1] < 60
-const out = name => join(tmpdir(), `tiktok-banner-${process.pid}-${name}.mp4`)
+const out = name => `${OUT}${name}.mp4`
 
 test.beforeEach(async ({ page }) => { await page.goto('/') })
 
@@ -29,7 +28,7 @@ test('tall GIF at Fill covers every preview', async ({ page }) => {
 })
 
 test('bad file shows error, page recovers', async ({ page }) => {
-  await page.setInputFiles('#pick', new URL('./.fixtures/bad.gif', import.meta.url).pathname)
+  await page.setInputFiles('#pick', DIR + 'bad.gif')
   await expect(page.locator('#status')).toContainText('Choose a GIF or a video.') // its bytes aren't GIF8, so it's tried as a video
   await load(page, 'red.gif')
   expect(isRed(await px(page, '#editor', 0.5, 0.5))).toBe(true)
@@ -129,7 +128,7 @@ test('dying encoder → "Couldn\'t make the video"', async ({ page }) => {
 test('controls locked during export', async ({ page }) => {
   await load(page, 'long.gif')
   await page.click('#fit')
-  await page.waitForTimeout(300) // let the editor redraw
+  await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))) // the editor has redrawn after Fit
   const before = await px(page, '#editor', 0.75, 0.5)
   await page.click('#export')
   await expect(page.locator('#status')).toContainText('Making video')
@@ -146,7 +145,7 @@ test('controls locked during export', async ({ page }) => {
 })
 
 test('oversized GIF refused', async ({ page }) => {
-  await page.setInputFiles('#pick', new URL('./.fixtures/big.gif', import.meta.url).pathname)
+  await page.setInputFiles('#pick', DIR + 'big.gif')
   await expect(page.locator('#status')).toContainText('too big')
 })
 
@@ -180,10 +179,14 @@ test("second finger doesn't jump", async ({ page }) => {
     ev('pointerdown', 1, cx, cy)
     ev('pointerdown', 2, cx + 150, cy)
     ev('pointermove', 1, cx + 1, cy)
-    ev('pointerup', 2, cx + 150, cy)
+    ev('pointermove', 2, cx + 300, cy) // the second finger moving must not drag the GIF
+    ev('pointerup', 2, cx + 300, cy)
     ev('pointerup', 1, cx + 1, cy)
   })
   expect(isRed(await px(page, '#editor', 0.5, 0.5))).toBe(true)
+  // 150 css px right of centre, in output terms: had the GIF followed finger 2 it would have moved there
+  const off = await page.locator('#editor').evaluate(c => 0.5 + 150 / c.getBoundingClientRect().width)
+  expect(isRed(await px(page, '#editor', off, 0.5))).toBe(false)
 })
 
 test('arrow keys move the GIF', async ({ page }) => {

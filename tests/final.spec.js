@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
-import { DIR } from './fixtures.js'
-import { load, px } from './helpers.js'
+import { OUT } from './fixtures.js'
+import { load, px, probe } from './helpers.js'
 
 const label = page => page.locator('#trim-label')
 test.beforeEach(async ({ page }) => { await page.goto('/') })
@@ -170,9 +170,9 @@ test('hidden tab pauses preview; export unaffected', async ({ page }) => {
   await vis(false)
   await expect.poll(() => canvasData(page)).not.toBe(a)
   // export started before hiding still completes
-  const { exportVideo, probe } = await import('./helpers.js')
-  const ref = (await import('node:os')).tmpdir() + `/hid-${process.pid}.mp4`
+  const ref = OUT + 'hidden.mp4'
   await page.click('#export')
+  await expect(page.locator('#status')).toContainText('Making video') // hide while the export is really running
   await vis(true)
   await page.locator('#download:not([hidden])').waitFor({ timeout: 120_000 })
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#download')])

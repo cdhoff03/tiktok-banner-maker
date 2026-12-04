@@ -1,7 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
 
-export const DIR = new URL('./.fixtures/', import.meta.url).pathname
+export const DIR = fileURLToPath(new URL('./.fixtures/', import.meta.url))
+export const OUT = tmpdir() + '/tiktok-banner-tests/' // exported MP4s; removed in global teardown
 
 const h264 = ['-c:v', 'libx264', '-pix_fmt', 'yuv420p']
 
@@ -29,35 +32,46 @@ const files = {
   'clip.webm': ['-f', 'lavfi', '-i', 'testsrc2=s=320x240:r=30', '-t', '2', '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuv420p'],
 }
 
+const RECIPES = DIR + '.recipes.json'
+
 export default function setup() {
-  mkdirSync(DIR, { recursive: true })
-  for (const [name, args] of Object.entries(files))
-    if (!existsSync(DIR + name)) execFileSync('ffmpeg', ['-v', 'error', ...args, DIR + name])
+  mkdirSync(DIR, { recursive: true }); mkdirSync(OUT, { recursive: true })
+  const known = existsSync(RECIPES) ? JSON.parse(readFileSync(RECIPES, 'utf8')) : {}
+  // Each fixture is rebuilt when its recipe string (ffmpeg args or the generating code) changed or the file is gone.
+  const make = (name, recipe, build) => {
+    if (known[name] === recipe && existsSync(DIR + name)) return
+    build(); known[name] = recipe
+  }
+  const ff = (...a) => execFileSync('ffmpeg', ['-y', '-v', 'error', ...a])
+  for (const [name, args] of Object.entries(files)) make(name, args.join(' ') + args.filter(a => a.startsWith(DIR)).map(a => ' ' + known[a.slice(DIR.length)]).join(''), () => ff(...args, DIR + name))
   // mixed.gif: a red frame of 0.1 s then a blue frame of 2 s (ffmpeg can't set uneven delays, so patch them in)
-  if (!existsSync(DIR + 'mixed.gif')) {
-    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=red:s=16x16:r=2', '-t', '1', '-vf', "geq=r='if(eq(N,0),255,0)':g=0:b='if(eq(N,0),0,255)'", DIR + 'mixed.gif'])
+  make('mixed.gif', 'v1', () => {
+    ff('-f', 'lavfi', '-i', 'color=red:s=16x16:r=2', '-t', '1', '-vf', "geq=r='if(eq(N,0),255,0)':g=0:b='if(eq(N,0),0,255)'", DIR + 'mixed.gif')
     const buf = readFileSync(DIR + 'mixed.gif'), delays = [10, 200]
     for (let i = 0, n = 0; i < buf.length - 6; i++)
       if (buf[i] === 0x21 && buf[i + 1] === 0xf9 && buf[i + 2] === 4) buf.writeUInt16LE(delays[n++], i + 4)
     writeFileSync(DIR + 'mixed.gif', buf)
-  }
-  if (!existsSync(DIR + 'bad.gif')) writeFileSync(DIR + 'bad.gif', 'not a gif')
+  })
+  make('bad.gif', 'v1', () => writeFileSync(DIR + 'bad.gif', 'not a gif'))
   // photo.heic: how an iPhone photo starts (ftyp brand heic, a meta box, no moov). Mediabunny reads it as an MP4.
   const box = (type, body) => Buffer.concat([Buffer.from([0, 0, 0, 8 + body.length]), Buffer.from(type), body])
-  if (!existsSync(DIR + 'photo.heic')) writeFileSync(DIR + 'photo.heic', Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0mif1heic')), box('meta', Buffer.alloc(4)), box('mdat', Buffer.alloc(64))]))
+  make('photo.heic', 'v1', () => writeFileSync(DIR + 'photo.heic', Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0mif1heic')), box('meta', Buffer.alloc(4)), box('mdat', Buffer.alloc(64))])))
   // truncated.mp4: the first half of clip.mp4, which loses the moov box at its end
-  if (!existsSync(DIR + 'truncated.mp4')) { const buf = readFileSync(DIR + 'clip.mp4'); writeFileSync(DIR + 'truncated.mp4', buf.subarray(0, buf.length >> 1)) }
-  // cut.mp4: clip.mp4 with moov at the front (faststart) and the middle of its video data wiped. It opens (the last
-  // packet is intact, and a plainly truncated file would not open at all) but cannot be decoded past the damage.
-  if (!existsSync(DIR + 'cut.mp4')) {
-    execFileSync('ffmpeg', ['-v', 'error', '-i', DIR + 'clip.mp4', '-c', 'copy', '-movflags', '+faststart', DIR + 'fast.tmp.mp4'])
-    const buf = readFileSync(DIR + 'fast.tmp.mp4')
+  make('truncated.mp4', 'v1 ' + known['clip.mp4'], () => { const buf = readFileSync(DIR + 'clip.mp4'); writeFileSync(DIR + 'truncated.mp4', buf.subarray(0, buf.length >> 1)) })
+  // clip.mp4 with moov at the front (faststart), rebuilt on demand so no fixture depends on another's leftovers
+  const fast = () => {
+    ff('-i', DIR + 'clip.mp4', '-c', 'copy', '-movflags', '+faststart', DIR + 'fast.tmp.mp4')
+    const buf = readFileSync(DIR + 'fast.tmp.mp4'); rmSync(DIR + 'fast.tmp.mp4'); return buf
+  }
+  // cut.mp4: faststart clip with the middle of its video data wiped. It opens (the last packet is intact, and a
+  // plainly truncated file would not open at all) but cannot be decoded past the damage.
+  make('cut.mp4', 'v1 ' + known['clip.mp4'], () => {
+    const buf = fast()
     buf.fill(0, buf.length * 0.35 | 0, buf.length * 0.85 | 0)
     writeFileSync(DIR + 'cut.mp4', buf)
-  }
-  // cutoff.mp4: clip.mp4 with moov at the front, then only the first half of the file (a download that stopped)
-  if (!existsSync(DIR + 'cutoff.mp4')) {
-    const buf = readFileSync(DIR + 'fast.tmp.mp4')
-    writeFileSync(DIR + 'cutoff.mp4', buf.subarray(0, buf.length >> 1))
-  }
+  })
+  // cutoff.mp4: faststart clip, then only the first half of the file (a download that stopped)
+  make('cutoff.mp4', 'v1 ' + known['clip.mp4'], () => { const buf = fast(); writeFileSync(DIR + 'cutoff.mp4', buf.subarray(0, buf.length >> 1)) })
+  writeFileSync(RECIPES, JSON.stringify(known, null, 2))
+  return () => rmSync(OUT, { recursive: true, force: true })
 }

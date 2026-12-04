@@ -1,8 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { DIR } from './fixtures.js'
+import { DIR, OUT } from './fixtures.js'
 import { exportVideo, load, probe } from './helpers.js'
 
 const COPIED = 'Paste a link, or drop the file, since copied GIFs lose their animation.'
@@ -118,7 +116,7 @@ test('drop and link loading are ignored while exporting', async ({ page }) => {
   await page.locator('#download:not([hidden])').waitFor()
   expect(hits).toBe(0)
   await expect(status(page)).toHaveText('Video ready. Save it, then post it on TikTok.')
-  const f = join(tmpdir(), `tiktok-banner-${process.pid}-input.mp4`)
+  const f = OUT + 'input.mp4'
   const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#download')])
   await dl.saveAs(f)
   expect(probe(f).frames).toBe(200)
@@ -235,11 +233,18 @@ test('drag outline not shown while exporting', async ({ page }) => {
   await expect(page.locator('body')).not.toHaveClass(/dragging/)
   await page.locator('#download:not([hidden])').waitFor()
 })
+test('dragend clears a stuck drag outline', async ({ page }) => {
+  await dragEv(page, 'dragenter'); await dragEv(page, 'dragenter', '#link')
+  await expect(page.locator('body')).toHaveClass(/dragging/)
+  await dragEv(page, 'dragend')
+  await expect(page.locator('body')).not.toHaveClass(/dragging/)
+})
 test("dragleave over child elements doesn't flicker", async ({ page }) => {
   const body = page.locator('body')
   await dragEv(page, 'dragenter')
   await dragEv(page, 'dragenter', '#link')
   await dragEv(page, 'dragleave', '#link')
+  expect(await body.evaluate(b => b.classList.contains('dragging'))).toBe(true) // no dragover in between
   await dragEv(page, 'dragover')
   await expect(body).toHaveClass(/dragging/)
   await dragEv(page, 'dragleave')
