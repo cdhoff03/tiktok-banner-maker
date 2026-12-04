@@ -47,4 +47,12 @@ export default function setup() {
   if (!existsSync(DIR + 'photo.heic')) writeFileSync(DIR + 'photo.heic', Buffer.concat([box('ftyp', Buffer.from('heic\0\0\0\0mif1heic')), box('meta', Buffer.alloc(4)), box('mdat', Buffer.alloc(64))]))
   // truncated.mp4: the first half of clip.mp4, which loses the moov box at its end
   if (!existsSync(DIR + 'truncated.mp4')) { const buf = readFileSync(DIR + 'clip.mp4'); writeFileSync(DIR + 'truncated.mp4', buf.subarray(0, buf.length >> 1)) }
+  // cut.mp4: clip.mp4 with moov at the front (faststart) and the middle of its video data wiped. It opens (the last
+  // packet is intact, and a plainly truncated file would not open at all) but cannot be decoded past the damage.
+  if (!existsSync(DIR + 'cut.mp4')) {
+    execFileSync('ffmpeg', ['-v', 'error', '-i', DIR + 'clip.mp4', '-c', 'copy', '-movflags', '+faststart', DIR + 'fast.tmp.mp4'])
+    const buf = readFileSync(DIR + 'fast.tmp.mp4')
+    buf.fill(0, buf.length * 0.35 | 0, buf.length * 0.85 | 0)
+    writeFileSync(DIR + 'cut.mp4', buf)
+  }
 }

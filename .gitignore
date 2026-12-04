@@ -1,8 +1,5 @@
 .playwright-mcp/
 .DS_Store
-*.apk
-*.xapk
-*.apks
 docs/superpowers/
 node_modules/
 tests/.fixtures/

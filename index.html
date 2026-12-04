@@ -38,12 +38,16 @@
   #trim { position: relative; height: 36px; max-width: 320px; margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; touch-action: none; user-select: none; }
   #trim-sel { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 30%, transparent); cursor: grab; }
   #trim-start, #trim-end { position: absolute; top: -3px; bottom: -3px; width: 14px; background: var(--accent); border-radius: 6px; cursor: ew-resize; }
+  #trim-start::before, #trim-end::before { content: ''; position: absolute; inset: -4px -12px; } /* bigger hit area, same look */
   #trim-end { transform: translateX(-100%); }
   #trim-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: currentColor; pointer-events: none; }
   #trim-sel:focus-visible, #trim-start:focus-visible, #trim-end:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
   #trim [aria-disabled="true"] { opacity: .5; cursor: default; }
   #trim-label { margin: 4px 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
   .opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 320px; margin-top: 8px; }
+  .opts .row { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; }
+  .opts .row > :first-child { width: 3.2em; }
+  [role=radiogroup] { display: flex; gap: 12px; }
   #where-row { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
   #where { flex: 1; }
   button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -68,7 +72,7 @@
       <button id="fit" type="button">Fit</button>
       <button id="fill" type="button">Fill</button>
     </div>
-    <div id="trim" aria-label="Which part of the GIF or video to use">
+    <div id="trim" role="group" aria-label="Which part of the GIF or video to use">
       <div id="trim-sel" role="slider" tabindex="0" aria-label="Selection. Arrow keys move it, Shift moves further."></div>
       <div id="trim-start" role="slider" tabindex="0" aria-label="Start. Arrow keys nudge it, Shift moves further."></div>
       <div id="trim-end" role="slider" tabindex="0" aria-label="End. Arrow keys nudge it, Shift moves further."></div>
@@ -77,14 +81,16 @@
     <p id="trim-label"></p>
     <div class="opts">
       <label id="where-row" hidden>Where <input type="range" id="where" min="0" max="0" step="0.1" value="0"></label>
-      <span id="speeds" role="group" aria-label="Speed">
+      <div class="row"><span>Speed</span><span id="speeds" role="group" aria-label="Speed">
         <button type="button" data-speed="0.5">0.5×</button>
         <button type="button" data-speed="1">1×</button>
         <button type="button" data-speed="1.5">1.5×</button>
         <button type="button" data-speed="2">2×</button>
-      </span>
-      <label><input type="radio" name="loop" value="normal" checked> Normal</label>
-      <label><input type="radio" name="loop" value="bounce"> Bounce</label>
+      </span></div>
+      <div class="row"><span>Loop</span><span role="radiogroup" aria-label="Loop">
+        <label><input type="radio" name="loop" value="normal" checked> Normal</label>
+        <label><input type="radio" name="loop" value="bounce"> Bounce</label>
+      </span></div>
     </div>
     <p class="hint">Solid lines: the full banner on small phones. Dashed: the part every phone shows.</p>
     <div class="out">
@@ -336,7 +342,10 @@ async function run(source, steps, signal) {
         ready.push(x.canvas); more = true; wake()
       }
     }
-  })().catch(e => console.error(e))
+  })().catch(e => {
+    console.error(e)
+    if (!signal.aborted && state.source === source) status(`${source.name}: This video is damaged or incomplete. Try another file.`)
+  })
 
   for (let i = 0, due = performance.now(); ; i = (i + 1) % steps.length) {
     while (!ready.length && !signal.aborted) await nap()
@@ -495,7 +504,7 @@ function updateTrim() {
   $('trim-sel').style.width = `${len / (hi - lo) * 100}%`
   $('trim-start').style.left = pct(sel.start)
   $('trim-end').style.left = pct(sel.end)
-  const aria = (id, min, max, now) => { const e = $(id); e.setAttribute('aria-valuemin', min); e.setAttribute('aria-valuemax', max); e.setAttribute('aria-valuenow', now) }
+  const aria = (id, min, max, now) => { const e = $(id), r = t => Number(t.toFixed(1)); e.setAttribute('aria-valuemin', r(min)); e.setAttribute('aria-valuemax', r(max)); e.setAttribute('aria-valuenow', r(now)); e.setAttribute('aria-valuetext', `${r(now)} seconds`) }
   aria('trim-sel', lo, hi - len, sel.start)
   aria('trim-start', lo, sel.end - source.minLen, sel.start)
   aria('trim-end', sel.start + source.minLen, hi, sel.end)
@@ -546,13 +555,13 @@ for (const [id, moved] of [['trim-start', 'start'], ['trim-end', 'end'], ['trim-
       const dt = (e.clientX - tdrag.x) * k
       setSel({ start: tdrag.sel.start + dt, end: tdrag.sel.end + dt }, 'both')
     } else {
-      setSel({ ...state.sel, [moved]: lo + Math.min(Math.max(e.clientX - r.left, 0), r.width) * k }, moved)
+      setSel({ ...tdrag.sel, [moved]: tdrag.sel[moved] + (e.clientX - tdrag.x) * k }, moved)
     }
     preview(moved === 'end' ? state.sel.end : state.sel.start)
   }
   el.onpointerup = el.onpointercancel = e => { if (tdrag?.id === e.pointerId) { tdrag = null; play() } }
   el.onkeydown = e => {
-    const dir = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+    const dir = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[e.key]
     if (!dir || !state.source || exporting) return
     e.preventDefault()
     const d = dir * (e.shiftKey ? 1 : state.source.nudge), { start, end } = state.sel
@@ -646,7 +655,7 @@ addEventListener('drop', e => {
   if (f && !exporting) loadBlob(f, f.name)
 })
 addEventListener('paste', e => {
-  if (exporting || e.target.id === 'link') return // the box takes the text; Load does the rest
+  if (exporting || (e.target.id === 'link' && !e.clipboardData?.files.length)) return // the box takes text; Load does the rest
   const files = [...e.clipboardData?.files || []]
   const f = files.find(f => f.type === 'image/gif' || f.type.startsWith('video/'))
   const text = e.clipboardData?.getData('text').trim()
