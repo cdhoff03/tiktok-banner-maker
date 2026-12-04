@@ -27,7 +27,7 @@ export function probe(path) {
 
 // Gray value of pixel (x, y) in every frame
 export const grayAt = (path, x, y) =>
-  [...execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-vf', `crop=1:1:${x}:${y}`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'], { maxBuffer: 1 << 26 })]
+  [...execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-vf', `format=gray,crop=1:1:${x}:${y}`, '-f', 'rawvideo', '-'], { maxBuffer: 1 << 26 })]
 
 export const rgbAt = (path, x, y, frame = 0) =>
   [...execFileSync('ffmpeg', ['-v', 'error', '-i', path, '-vf', `select=eq(n\\,${frame}),format=rgb24,crop=1:1:${x}:${y}`, '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])]

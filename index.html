@@ -35,6 +35,18 @@
   .btn { display: inline-block; padding: .5rem .9rem; border: 1px solid var(--line); border-radius: 8px; color: inherit; text-decoration: none; }
   .primary { background: var(--accent); border-color: var(--accent); color: #fff; }
   button:disabled { opacity: .5; cursor: default; }
+  #trim { position: relative; height: 36px; max-width: 320px; margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; touch-action: none; user-select: none; }
+  #trim-sel { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--accent) 30%, transparent); cursor: grab; }
+  #trim-start, #trim-end { position: absolute; top: -3px; bottom: -3px; width: 14px; background: var(--accent); border-radius: 6px; cursor: ew-resize; }
+  #trim-end { transform: translateX(-100%); }
+  #trim-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: currentColor; pointer-events: none; }
+  #trim-sel:focus-visible, #trim-start:focus-visible, #trim-end:focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
+  #trim [aria-disabled="true"] { opacity: .5; cursor: default; }
+  #trim-label { margin: 4px 0; font-size: .9rem; font-variant-numeric: tabular-nums; }
+  .opts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 320px; margin-top: 8px; }
+  #where-row { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
+  #where { flex: 1; }
+  button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
   .howto { max-width: 320px; font-size: .9rem; }
 </style>
 </head>
@@ -52,6 +64,24 @@
       <button id="fit" type="button">Fit</button>
       <button id="fill" type="button">Fill</button>
     </div>
+    <div id="trim" aria-label="Which part of the GIF to use">
+      <div id="trim-sel" role="slider" tabindex="0" aria-label="Selection. Arrow keys move it, Shift moves further."></div>
+      <div id="trim-start" role="slider" tabindex="0" aria-label="Start. Arrow keys nudge it, Shift moves further."></div>
+      <div id="trim-end" role="slider" tabindex="0" aria-label="End. Arrow keys nudge it, Shift moves further."></div>
+      <div id="trim-playhead"></div>
+    </div>
+    <p id="trim-label"></p>
+    <div class="opts">
+      <label id="where-row" hidden>Where <input type="range" id="where" min="0" max="0" step="0.1" value="0"></label>
+      <span id="speeds" role="group" aria-label="Speed">
+        <button type="button" data-speed="0.5">0.5×</button>
+        <button type="button" data-speed="1">1×</button>
+        <button type="button" data-speed="1.5">1.5×</button>
+        <button type="button" data-speed="2">2×</button>
+      </span>
+      <label><input type="radio" name="loop" value="normal" checked> Normal</label>
+      <label><input type="radio" name="loop" value="bounce"> Bounce</label>
+    </div>
     <p class="hint">Solid lines: the full banner on small phones. Dashed: the part every phone shows.</p>
     <div class="out">
       <button id="export" type="button" class="primary">Make video</button>
@@ -65,7 +95,7 @@
 
 <script type="module">
 import { parseGIF, decompressFrame } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
-import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, muxParts, gifSteps, defaultTrim, stepsDuration } from './banner.js'
+import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, muxParts, gifSteps, defaultTrim, stepsDuration, clampTrim, WINDOW } from './banner.js'
 
 const $ = id => document.getElementById(id)
 const status = s => $('status').textContent = s
@@ -197,6 +227,7 @@ function play() {
   player?.abort()
   shown = null
   if (!state.source) return
+  showPlayhead(playheadTime = state.sel.start)
   player = new AbortController()
   run(state.source, state.source.steps(state.sel, state.speed, state.bounce), player.signal).catch(e => console.error(e))
 }
@@ -228,7 +259,7 @@ async function run(source, steps, signal) {
     while (!ready.length && !signal.aborted) await nap()
     if (signal.aborted) return
     shown = ready.shift(); wake()
-    playheadTime = steps[i].t
+    showPlayhead(playheadTime = steps[i].t)
     render(shown)
     const now = performance.now()
     if (now - due > steps[i].dur) due = now // fell behind (slow decoding): carry on from here, don't rush
@@ -300,7 +331,10 @@ async function exportVideo(source, steps, view, onProgress) {
 let videoUrl, exporting = false
 const hideResult = () => { $('share').hidden = $('download').hidden = true }
 // While a video is being made, nothing may change what it shows.
-const lock = on => { exporting = on; for (const id of ['pick', 'zoom', 'fit', 'fill', 'export']) $(id).disabled = on }
+const lock = on => { exporting = on; for (const id of ['pick', 'zoom', 'fit', 'fill', 'export', 'where']) $(id).disabled = on
+  for (const b of document.querySelectorAll('[data-speed], [name=loop]')) b.disabled = on
+  for (const id of ['trim-sel', 'trim-start', 'trim-end']) $(id).setAttribute('aria-disabled', on)
+}
 $('export').onclick = async () => {
   hideResult()
   lock(true)
@@ -367,6 +401,96 @@ editor.onkeydown = e => {
   move(d[0] * step, d[1] * step)
 }
 
+// --- trim, speed, loop ---
+const bounds = () => state.source.duration > WINDOW ? [state.windowStart, state.windowStart + WINDOW] : [0, state.source.duration]
+const pct = t => { const [lo, hi] = bounds(); return `${(t - lo) / (hi - lo) * 100}%` }
+const showPlayhead = t => { if (state.source) $('trim-playhead').style.left = pct(Math.min(Math.max(t, bounds()[0]), bounds()[1])) }
+
+function updateTrim() {
+  const { source, sel, speed, bounce } = state, [lo, hi] = bounds(), len = sel.end - sel.start
+  $('trim-sel').style.left = pct(sel.start)
+  $('trim-sel').style.width = `${len / (hi - lo) * 100}%`
+  $('trim-start').style.left = pct(sel.start)
+  $('trim-end').style.left = pct(sel.end)
+  const aria = (id, min, max, now) => { const e = $(id); e.setAttribute('aria-valuemin', min); e.setAttribute('aria-valuemax', max); e.setAttribute('aria-valuenow', now) }
+  aria('trim-sel', lo, hi - len, sel.start)
+  aria('trim-start', lo, sel.end - source.minLen, sel.start)
+  aria('trim-end', sel.start + source.minLen, hi, sel.end)
+  $('trim-label').textContent = `${sel.start.toFixed(1)}s – ${sel.end.toFixed(1)}s (${len.toFixed(1)}s)`
+  $('where-row').hidden = source.duration <= WINDOW
+  $('where').max = Math.max(0, source.duration - WINDOW)
+  $('where').value = state.windowStart
+  for (const b of document.querySelectorAll('[data-speed]')) b.setAttribute('aria-pressed', +b.dataset.speed === speed)
+  for (const r of document.querySelectorAll('[name=loop]')) r.checked = (r.value === 'bounce') === bounce
+  showPlayhead(playheadTime)
+}
+
+// Every change to the selection goes through here; callers restart the player when they're done.
+function setSel(next, moved) {
+  const [lo, hi] = bounds()
+  hideResult()
+  state.sel = clampTrim(next, lo, hi, state.source.minLen, moved)
+  updateTrim()
+}
+
+// While a handle is dragged the preview shows the frame at its time (the player is paused).
+let previewing = 0
+async function preview(t) {
+  const n = ++previewing
+  showPlayhead(t)
+  for await (const image of state.source.frames([{ t, dur: 1 }], new AbortController().signal)) {
+    if (n === previewing) render(image)
+    break
+  }
+}
+
+let tdrag = null // one pointer at a time across all three parts
+for (const [id, moved] of [['trim-start', 'start'], ['trim-end', 'end'], ['trim-sel', 'both']]) {
+  const el = $(id)
+  el.onpointerdown = e => {
+    if (!state.source || exporting || tdrag) return
+    tdrag = { id: e.pointerId, x: e.clientX, sel: { ...state.sel } }
+    player?.abort()
+    try { el.setPointerCapture(e.pointerId) } catch {}
+  }
+  el.onpointermove = e => {
+    if (tdrag?.id !== e.pointerId) return
+    const r = $('trim').getBoundingClientRect(), [lo, hi] = bounds(), k = (hi - lo) / r.width
+    if (moved === 'both') {
+      const dt = (e.clientX - tdrag.x) * k
+      setSel({ start: tdrag.sel.start + dt, end: tdrag.sel.end + dt }, 'both')
+    } else {
+      setSel({ ...state.sel, [moved]: lo + Math.min(Math.max(e.clientX - r.left, 0), r.width) * k }, moved)
+    }
+    preview(moved === 'end' ? state.sel.end : state.sel.start)
+  }
+  el.onpointerup = el.onpointercancel = e => { if (tdrag?.id === e.pointerId) { tdrag = null; play() } }
+  el.onkeydown = e => {
+    const dir = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+    if (!dir || !state.source || exporting) return
+    e.preventDefault()
+    const d = dir * (e.shiftKey ? 1 : state.source.nudge), { start, end } = state.sel
+    setSel(moved === 'start' ? { start: start + d, end } : moved === 'end' ? { start, end: end + d } : { start: start + d, end: end + d }, moved)
+    play()
+  }
+}
+
+$('where').oninput = () => {
+  if (exporting) return
+  const d = +$('where').value - state.windowStart, { start, end } = state.sel
+  state.windowStart += d
+  setSel({ start: start + d, end: end + d }, 'both')
+  play()
+}
+for (const b of document.querySelectorAll('[data-speed]')) b.onclick = () => {
+  if (exporting) return
+  hideResult(); state.speed = +b.dataset.speed; updateTrim(); play()
+}
+for (const r of document.querySelectorAll('[name=loop]')) r.onchange = () => {
+  if (exporting) return
+  hideResult(); state.bounce = r.value === 'bounce'; updateTrim(); play()
+}
+
 $('pick').onchange = async () => {
   const file = $('pick').files[0]
   if (!file) return
@@ -374,6 +498,7 @@ $('pick').onchange = async () => {
   try {
     const source = await openGif(await file.arrayBuffer(), file.name), old = state.source
     Object.assign(state, { source, sel: defaultTrim(source.duration), speed: 1, bounce: false, windowStart: 0 })
+    updateTrim()
     play() // stops the old source's player before it's closed
     old?.close()
     setView(defaultView(source.width, source.height))
