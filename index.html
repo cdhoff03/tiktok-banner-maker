@@ -106,10 +106,28 @@ function appleExif(id) {
   return segment(0xe1, cat([str('Exif\0\0'), tiff]))
 }
 
-// Google Motion Photo XMP (plus legacy MicroVideo fields), video appended after the JPEG.
-function motionXmp(videoLength) {
-  const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/" GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1" GCamera:MotionPhotoPresentationTimestampUs="0" GCamera:MicroVideo="1" GCamera:MicroVideoVersion="1" GCamera:MicroVideoOffset="${videoLength}" GCamera:MicroVideoPresentationTimestampUs="0"><Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="0"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="${videoLength}" Item:Padding="0"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>`
+// Google Motion Photo XMP (plus legacy MicroVideo fields). Readers count back from EOF:
+// videoLength = bytes from video start to EOF, padding = gap between JPEG end and video.
+function motionXmp(videoLength, padding) {
+  const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/" GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1" GCamera:MotionPhotoPresentationTimestampUs="0" GCamera:MicroVideo="1" GCamera:MicroVideoVersion="1" GCamera:MicroVideoOffset="${videoLength}" GCamera:MicroVideoPresentationTimestampUs="0"><Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="${padding}"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="${videoLength}" Item:Padding="0"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>`
   return segment(0xe1, cat([str('http://ns.adobe.com/xap/1.0/\0'), str(xmp)]))
+}
+
+// Samsung SEF: little-endian tagged records, then a SEFH directory, file ends with "SEFT".
+const le16 = n => new Uint8Array([n & 255, n >> 8 & 255])
+const le32 = n => new Uint8Array([n & 255, n >> 8 & 255, n >> 16 & 255, n >>> 24])
+const sefTag = (marker, name) => cat([le16(0), le16(marker), le32(name.length), str(name)])
+
+// One file read as a motion photo by Google-format readers (Pixel, Xiaomi, Windows) and Samsung:
+// JPEG+XMP | SEF "MotionPhoto_Data" header | MP4 | SEF version tag + directory
+function motionPhoto(jpeg, mp4) {
+  const head = sefTag(0x0a30, 'MotionPhoto_Data')
+  const version = cat([sefTag(0x0a31, 'MotionPhoto_Version'), str('mpv3')])
+  const dir = cat([str('SEFH'), le32(107), le32(2), // entry offsets count back from SEFH
+    le16(0), le16(0x0a30), le32(head.length + mp4.length + version.length), le32(head.length + mp4.length),
+    le16(0), le16(0x0a31), le32(version.length), le32(version.length)])
+  const tail = cat([version, dir, le32(dir.length), str('SEFT')])
+  return cat([withSegment(jpeg, motionXmp(mp4.length + tail.length, head.length)), head, mp4, tail])
 }
 
 // --- conversion ---
@@ -183,7 +201,7 @@ async function convert(buf) {
   return {
     jpg: withSegment(still, appleExif(id)),
     mov: mux(samples, avcC, w, h, id),
-    motion: cat([withSegment(still, motionXmp(mp4.length)), mp4]),
+    motion: motionPhoto(still, mp4),
     mp4,
   }
 }
