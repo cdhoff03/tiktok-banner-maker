@@ -141,3 +141,17 @@ export function videoSteps(start, end, speed, bounce, fps = FPS) {
 }
 
 export const stepsDuration = steps => steps.reduce((n, s) => n + s.dur, 0)
+
+// Turns pasted text into a fetchable URL. GIPHY page links become i.giphy.com direct links.
+export function resolveLink(text) {
+  let u
+  try { u = new URL(String(text).trim()) } catch { u = null }
+  if (!u || !/^https?:$/.test(u.protocol)) return { error: "That doesn't look like a link." }
+  const host = u.hostname.replace(/^www\./, '')
+  const parts = u.pathname.split('/').filter(Boolean)
+  const giphy = id => /^[A-Za-z0-9]+$/.test(id) ? { url: `https://i.giphy.com/${id}.gif` } : null
+  if (host === 'tenor.com') return { error: "Tenor page links can't be opened here. Open the GIF, copy its image address (it starts with media.tenor.com), and paste that." }
+  if (host === 'giphy.com' && parts[0] === 'gifs' && parts[1]) return giphy(parts[1].split('-').pop()) || { url: u.href }
+  if (/^media\d*\.giphy\.com$/.test(host) && parts[0] === 'media' && parts.length >= 3) return giphy(parts.at(-2)) || { url: u.href }
+  return { url: u.href }
+}

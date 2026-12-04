@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bannerSlice, scaleRange, defaultView, placeGif, clampView, frameDelay, loopCount, mux, muxParts, MAX_SEL, defaultTrim, clampTrim, gifSteps, videoSteps, stepsDuration } from './banner.js'
+import { bannerSlice, scaleRange, defaultView, placeGif, clampView, frameDelay, loopCount, mux, muxParts, MAX_SEL, defaultTrim, clampTrim, gifSteps, videoSteps, stepsDuration, resolveLink } from './banner.js'
 
 test('banner slices', () => {
   assert.deepEqual(bannerSlice(360), { y: 729, h: 462 })
@@ -143,4 +143,23 @@ test('muxParts', () => {
   const flat = []
   for (const p of parts) flat.push(...p)
   assert.deepEqual(flat, [...mux(s, avcC, 1080, 1920)])
+})
+
+test('resolveLink', () => {
+  const id = '3o7aCSPqXE5C6T8tBC', want = { url: `https://i.giphy.com/${id}.gif` }
+  for (const u of [
+    `https://giphy.com/gifs/funny-cat-${id}`,
+    `https://giphy.com/gifs/${id}`,
+    `https://www.giphy.com/gifs/funny-cat-${id}`,
+    `https://media4.giphy.com/media/${id}/giphy.gif?cid=x`,
+    `https://media.giphy.com/media/v1.Y2lk/${id}/giphy.gif`,
+    `https://i.giphy.com/${id}.gif`,
+    `  https://giphy.com/gifs/${id}  `,
+  ]) assert.deepEqual(resolveLink(u), want, u)
+  for (const u of ['https://media.tenor.com/HL_OJkbU77UAAAAM/hello-you-there.gif', 'https://example.com/a.mp4'])
+    assert.deepEqual(resolveLink(u), { url: u })
+  assert.deepEqual(resolveLink('https://tenor.com/view/hello-you-there-gif-2071601017406156725'),
+    { error: "Tenor page links can't be opened here. Open the GIF, copy its image address (it starts with media.tenor.com), and paste that." })
+  for (const t of ['not a link', 'ftp://x/y.gif'])
+    assert.deepEqual(resolveLink(t), { error: "That doesn't look like a link." })
 })
