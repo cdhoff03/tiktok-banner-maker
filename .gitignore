@@ -4,3 +4,7 @@
 *.xapk
 *.apks
 docs/superpowers/
+node_modules/
+tests/.fixtures/
+test-results/
+playwright-report/

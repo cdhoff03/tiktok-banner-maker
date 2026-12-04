@@ -9,3 +9,6 @@ jobs:
         with:
           node-version: 24
       - run: node --test banner.test.js
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npx playwright test

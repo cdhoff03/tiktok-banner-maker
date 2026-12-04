@@ -1,0 +1,1 @@
+{"private":true,"type":"module","scripts":{"test":"node --test banner.test.js && playwright test"},"devDependencies":{"@playwright/test":"^1"}}
