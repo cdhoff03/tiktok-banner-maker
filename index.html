@@ -12,6 +12,7 @@
   .work { display: grid; gap: 24px; margin-top: 1rem; }
   @media (min-width: 720px) { .work { grid-template-columns: 320px 1fr; } }
   #editor { display: block; width: 100%; max-width: 320px; aspect-ratio: 9 / 16; touch-action: none; cursor: grab; border-radius: 8px; background: #000; }
+  #editor:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; max-width: 320px; }
   .controls label { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
   #zoom { flex: 1; }
@@ -35,7 +36,7 @@
 
 <div class="work" id="work" hidden>
   <section>
-    <canvas id="editor" width="540" height="960" aria-label="Your video. The outlined strip is the banner; drag to move the GIF."></canvas>
+    <canvas id="editor" width="540" height="960" tabindex="0" aria-label="Your video. The outlined strip is the banner; drag or use the arrow keys to move the GIF (Shift moves further)."></canvas>
     <div class="controls">
       <label>Zoom <input type="range" id="zoom" min="0" max="1000" value="0"></label>
       <button id="fit" type="button">Fit</button>
@@ -53,28 +54,36 @@
 </div>
 
 <script type="module">
-import { parseGIF, decompressFrames } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
+import { parseGIF, decompressFrame } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
 import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay, loopCount, mux } from './banner.js'
 
 const $ = id => document.getElementById(id)
 const status = s => $('status').textContent = s
 const state = { gif: null, view: null }
 
+// ponytail: fixed budget of decoded pixels (~200MB of frame bitmaps) so phone tabs don't crash;
+// streaming frames during export would lift it if people need bigger GIFs.
+const MAX_PIXELS = 50e6
+
 // Decode to fully composited frames (GIF disposal applied), one ImageBitmap per frame.
+// Frames are decompressed one at a time so only one raw frame is in memory at once.
 async function decodeGif(buf) {
   const bad = () => new Error("That file isn't a GIF we can read.")
   const head = new Uint8Array(buf, 0, Math.min(3, buf.byteLength))
   if (String.fromCharCode(...head) !== 'GIF') throw bad()
-  let gif, raw
-  try { gif = parseGIF(buf); raw = decompressFrames(gif, true) } catch { throw bad() }
-  const gw = gif.lsd.width, gh = gif.lsd.height
+  let gif
+  try { gif = parseGIF(buf) } catch { throw bad() }
+  const gw = gif.lsd.width, gh = gif.lsd.height, raw = gif.frames.filter(f => f.image)
   if (!raw.length || !gw || !gh) throw bad()
+  if (gw * gh * raw.length > MAX_PIXELS) throw new Error(`This GIF is too big for your browser (${gw}×${gh}, ${raw.length} frames). Try a smaller or shorter one.`)
 
   const comp = document.createElement('canvas'), cctx = comp.getContext('2d', { willReadFrequently: true })
   const patch = document.createElement('canvas'), pctx = patch.getContext('2d')
   comp.width = gw; comp.height = gh
   const frames = []
-  for (const f of raw) {
+  for (const r of raw) {
+    let f
+    try { f = decompressFrame(r, gif.gct, true) } catch { throw bad() }
     const { left, top, width, height } = f.dims
     const saved = f.disposalType === 3 && cctx.getImageData(0, 0, gw, gh)
     patch.width = width; patch.height = height
@@ -113,7 +122,7 @@ function drawPost(ctx, bitmap, gw, gh, view) {
 // --- previews ---
 const post = document.createElement('canvas'), postCtx = post.getContext('2d')
 post.width = OUT_W; post.height = OUT_H
-const editor = $('editor'), ectx = editor.getContext('2d', { willReadFrequently: true })
+const editor = $('editor'), ectx = editor.getContext('2d')
 const previews = PHONES.map(({ w, label }) => {
   const fig = document.createElement('figure')
   fig.style.maxWidth = `${w}px` // roughly true size on a computer (1 CSS px ~ 1 dp)
@@ -121,7 +130,6 @@ const previews = PHONES.map(({ w, label }) => {
   canvas.className = 'preview'
   canvas.width = w * 2; canvas.height = BANNER_DP * 2
   canvas.style.aspectRatio = `${w} / ${BANNER_DP}`
-  canvas.getContext('2d', { willReadFrequently: true })
   const cap = document.createElement('figcaption')
   cap.textContent = `${label} · ${w}`
   fig.append(canvas, cap)
@@ -159,6 +167,7 @@ requestAnimationFrame(tick)
 
 // --- export ---
 const NO_VIDEO = "This browser can't make video. Try Chrome, or Safari on iOS 16.4+."
+const ENCODE_FAILED = "Couldn't make the video in this browser. Try Chrome, or Safari on iOS 16.4+."
 
 async function pickConfig() {
   if (!('VideoEncoder' in window)) return null
@@ -189,31 +198,39 @@ async function exportVideo(gif, view, onProgress) {
     },
     error(e) { failed = e },
   })
-  encoder.configure(config)
   let ms = 0
-  for (let i = 0; i < n; i++) {
-    const f = gif.frames[i % gif.frames.length]
-    drawPost(ctx, f.bitmap, gif.gw, gif.gh, view)
-    const frame = new VideoFrame(canvas, { timestamp: ms * 1000, duration: f.delay * 1000 })
-    encoder.encode(frame, { keyFrame: i % 30 === 0 })
-    frame.close()
-    ms += f.delay
-    while (encoder.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5))
-    onProgress(i + 1, n)
+  try {
+    encoder.configure(config)
+    for (let i = 0; i < n; i++) {
+      if (failed) throw failed
+      const f = gif.frames[i % gif.frames.length]
+      drawPost(ctx, f.bitmap, gif.gw, gif.gh, view)
+      const frame = new VideoFrame(canvas, { timestamp: ms * 1000, duration: f.delay * 1000 })
+      try { encoder.encode(frame, { keyFrame: i % 30 === 0 }) } finally { frame.close() }
+      ms += f.delay
+      while (encoder.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5))
+      onProgress(i + 1, n)
+    }
+    await encoder.flush()
+    if (failed || !avcC) throw failed ?? new Error('encoder produced no decoder config')
+  } catch (e) {
+    console.error(e) // the real cause, for debugging; users get advice instead of codec jargon
+    throw new Error(ENCODE_FAILED)
+  } finally {
+    if (encoder.state !== 'closed') encoder.close()
   }
-  await encoder.flush()
-  encoder.close()
-  if (failed) throw failed
   if (chunks.some((c, i) => i && c.ts <= chunks[i - 1].ts)) throw new Error('Encoder reordered frames, not supported yet.')
   const samples = chunks.map((c, i) => ({ ...c, dur: ((chunks[i + 1]?.ts ?? ms * 1000) - c.ts) / 1000 }))
   return mux(samples, avcC, OUT_W, OUT_H)
 }
 
-let videoUrl
+let videoUrl, exporting = false
 const hideResult = () => { $('share').hidden = $('download').hidden = true }
+// While a video is being made, nothing may change what it shows.
+const lock = on => { exporting = on; for (const id of ['pick', 'zoom', 'fit', 'fill', 'export']) $(id).disabled = on }
 $('export').onclick = async () => {
   hideResult()
-  $('export').disabled = true
+  lock(true)
   try {
     const bytes = await exportVideo(state.gif, state.view, (done, n) => status(`Making video… ${done}/${n}`))
     const file = new File([bytes], 'tiktok-banner.mp4', { type: 'video/mp4' })
@@ -227,7 +244,7 @@ $('export').onclick = async () => {
     console.error(e)
     status(e.message)
   } finally {
-    $('export').disabled = false
+    lock(false)
   }
 }
 
@@ -244,22 +261,40 @@ $('zoom').oninput = () => {
   const { fit, max } = scaleRange(state.gif.gw, state.gif.gh)
   setView({ ...state.view, scale: fit * (max / fit) ** ($('zoom').value / 1000) })
 }
-$('fit').onclick = () => setView({ ...state.view, scale: scaleRange(state.gif.gw, state.gif.gh).fit })
-$('fill').onclick = () => setView({ ...state.view, scale: scaleRange(state.gif.gw, state.gif.gh).fill })
+// Fit and Fill also recentre, so they always show what their names promise.
+$('fit').onclick = () => setView({ ...defaultView(state.gif.gw, state.gif.gh), scale: scaleRange(state.gif.gw, state.gif.gh).fit })
+$('fill').onclick = () => setView(defaultView(state.gif.gw, state.gif.gh))
 
+const move = (dx, dy) => setView({ ...state.view, cx: state.view.cx + dx, cy: state.view.cy + dy })
+
+// One finger drags; any other pointer is ignored, so a pinch attempt can't make the GIF jump.
 let drag = null
-editor.onpointerdown = e => { if (state.gif) { drag = { x: e.clientX, y: e.clientY }; editor.setPointerCapture(e.pointerId) } }
-editor.onpointermove = e => {
-  if (!drag) return
-  const k = OUT_W / editor.clientWidth // screen px -> output px
-  setView({ ...state.view, cx: state.view.cx + (e.clientX - drag.x) * k, cy: state.view.cy + (e.clientY - drag.y) * k })
-  drag = { x: e.clientX, y: e.clientY }
+editor.onpointerdown = e => {
+  if (!state.gif || exporting || drag) return
+  drag = { id: e.pointerId, x: e.clientX, y: e.clientY }
+  try { editor.setPointerCapture(e.pointerId) } catch {} // pointer may already be gone
 }
-editor.onpointerup = editor.onpointercancel = () => { drag = null }
+editor.onpointermove = e => {
+  if (drag?.id !== e.pointerId) return
+  const k = OUT_W / editor.clientWidth // screen px -> output px
+  move((e.clientX - drag.x) * k, (e.clientY - drag.y) * k)
+  drag = { ...drag, x: e.clientX, y: e.clientY }
+}
+editor.onpointerup = editor.onpointercancel = e => { if (drag?.id === e.pointerId) drag = null }
+
+const ARROWS = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+editor.onkeydown = e => {
+  const d = ARROWS[e.key]
+  if (!d || !state.gif || exporting) return
+  e.preventDefault()
+  const step = e.shiftKey ? 50 : 10 // output px
+  move(d[0] * step, d[1] * step)
+}
 
 $('pick').onchange = async () => {
   const file = $('pick').files[0]
   if (!file) return
+  status('Reading GIF…')
   try {
     const gif = await decodeGif(await file.arrayBuffer())
     state.gif?.frames.forEach(f => f.bitmap.close())

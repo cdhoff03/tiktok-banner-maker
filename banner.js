@@ -28,12 +28,15 @@ export const defaultView = (gw, gh) => ({ scale: scaleRange(gw, gh).fill, cx: OU
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v))
 
+// A big GIF pans until its far edge meets the strip's far edge, so every part of it can be shown;
+// a GIF no bigger than the strip keeps its centre inside the strip.
 export function clampView(view, gw, gh) {
   const { fit, max } = scaleRange(gw, gh)
+  const scale = clamp(view.scale, fit, max), w = gw * scale, h = gh * scale
   return {
-    scale: clamp(view.scale, fit, max),
-    cx: clamp(view.cx, 0, OUT_W),
-    cy: clamp(view.cy, STRIP.y, STRIP.y + STRIP.h),
+    scale,
+    cx: clamp(view.cx, Math.min(0, OUT_W - w / 2), Math.max(OUT_W, w / 2)),
+    cy: clamp(view.cy, Math.min(STRIP.y, STRIP.y + STRIP.h - h / 2), Math.max(STRIP.y + STRIP.h, STRIP.y + h / 2)),
   }
 }
 

@@ -25,8 +25,24 @@ test('extreme aspects cover the strip at fill', () => {
 })
 
 test('clampView', () => {
-  assert.deepEqual(clampView({ scale: 100, cx: -50, cy: 5000 }, 200, 100), { scale: 21.6, cx: 0, cy: 1191 })
+  // 4320x2160 at scale 21.6: it may pan until an edge meets the strip's far edge
+  assert.deepEqual(clampView({ scale: 100, cx: -50, cy: 5000 }, 200, 100), { scale: 21.6, cx: -50, cy: 1809 })
   assert.equal(clampView({ scale: 0.1, cx: 540, cy: 960 }, 200, 100).scale, 4.62)
+  // a GIF no bigger than the strip keeps its centre inside the strip
+  assert.deepEqual(clampView({ scale: 4.62, cx: -500, cy: 0 }, 200, 100), { scale: 4.62, cx: 0, cy: 729 })
+})
+
+test('every edge of a big GIF can be brought into the strip', () => {
+  for (const [gw, gh, zoom] of [[270, 480, 1], [270, 480, 4], [480, 480, 4], [800, 50, 1]]) {
+    const scale = scaleRange(gw, gh).fill * zoom
+    const far = (cx, cy) => placeGif(gw, gh, clampView({ scale, cx, cy }, gw, gh))
+    const within = (v, lo, hi) => v >= lo - 1e-9 && v <= hi + 1e-9
+    const down = far(540, 1e9), up = far(540, -1e9), right = far(1e9, 960), left = far(-1e9, 960)
+    assert.ok(within(down.y, 729, 1191), `${gw}x${gh}@${zoom}: top row can enter the strip (${down.y})`)
+    assert.ok(within(up.y + up.h, 729, 1191), `${gw}x${gh}@${zoom}: bottom row can enter the strip (${up.y + up.h})`)
+    assert.ok(within(right.x, 0, 1080), `${gw}x${gh}@${zoom}: left column can enter the frame (${right.x})`)
+    assert.ok(within(left.x + left.w, 0, 1080), `${gw}x${gh}@${zoom}: right column can enter the frame (${left.x + left.w})`)
+  }
 })
 
 test('timing', () => {
