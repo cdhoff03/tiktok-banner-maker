@@ -3,236 +3,188 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>GIF to Live Photo</title>
+<title>TikTok Banner Maker</title>
 <style>
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 32rem; margin: 0 auto; padding: 1rem; }
-  video { width: 100%; background: #000; border-radius: .5rem; }
-  .btn { display: block; box-sizing: border-box; width: 100%; margin: .5rem 0; padding: .75rem; text-align: center; background: #111; color: #fff; border: 0; border-radius: .5rem; font: inherit; text-decoration: none; }
+  :root { color-scheme: light dark; --line: #8884; --accent: #fe2c55; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 0 auto; padding: 16px; }
+  h1 { margin: 0 0 .25rem; font-size: 1.5rem; }
   [hidden] { display: none !important; }
+  .work { display: grid; gap: 24px; margin-top: 1rem; }
+  @media (min-width: 720px) { .work { grid-template-columns: 320px 1fr; } }
+  #editor { display: block; width: 100%; max-width: 320px; aspect-ratio: 9 / 16; touch-action: none; cursor: grab; border-radius: 8px; background: #000; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; max-width: 320px; }
+  .controls label { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
+  #zoom { flex: 1; }
+  button { font: inherit; padding: .5rem .9rem; border: 1px solid var(--line); border-radius: 8px; background: none; color: inherit; cursor: pointer; }
+  figure { margin: 0 0 12px; }
+  figcaption { font-size: .85rem; opacity: .75; }
+  canvas.preview { display: block; width: 100%; height: auto; border-radius: 6px; background: #000; }
+  .hint { font-size: .85rem; opacity: .75; }
 </style>
 </head>
 <body>
-<h1>GIF to Live Photo</h1>
-<p>Pick a GIF. It's converted on your device, nothing is uploaded.</p>
+<h1>TikTok Banner Maker</h1>
+<p>Turn a GIF into a video for your animated TikTok profile banner. Everything happens on your device.</p>
 <input type="file" id="pick" accept="image/gif">
 <p id="status" role="status"></p>
-<div id="out" hidden>
-  <video id="preview" autoplay loop muted playsinline></video>
-  <h2>iPhone</h2>
-  <button class="btn" id="share">Save Live Photo</button>
-  <p>On a computer: download both files, then AirDrop them to your iPhone together.</p>
-  <a class="btn" id="jpg">Photo (.JPG)</a>
-  <a class="btn" id="mov">Video (.MOV)</a>
-  <h2>Android</h2>
-  <a class="btn" id="motion">Download Motion Photo</a>
+
+<div class="work" id="work" hidden>
+  <section>
+    <canvas id="editor" width="540" height="960" aria-label="Your video. The outlined strip is the banner; drag to move the GIF."></canvas>
+    <div class="controls">
+      <label>Zoom <input type="range" id="zoom" min="0" max="1000" value="0"></label>
+      <button id="fit" type="button">Fit</button>
+      <button id="fill" type="button">Fill</button>
+    </div>
+    <p class="hint">Solid lines: the full banner on small phones. Dashed: the part every phone shows.</p>
+  </section>
+  <section id="previews" aria-label="Banner on different phones"></section>
 </div>
+
 <script type="module">
 import { parseGIF, decompressFrames } from 'https://cdn.jsdelivr.net/npm/gifuct-js@2.1.2/+esm'
+import { OUT_W, OUT_H, BANNER_DP, PHONES, STRIP, SAFE, bannerSlice, scaleRange, defaultView, clampView, placeGif, frameDelay } from './banner.js'
 
 const $ = id => document.getElementById(id)
 const status = s => $('status').textContent = s
+const state = { gif: null, view: null }
 
-// --- bytes ---
-const utf8 = new TextEncoder()
-const cat = parts => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let o = 0; for (const p of parts) { out.set(p, o); o += p.length } return out }
-const u8 = n => new Uint8Array([n])
-const u16 = n => new Uint8Array([n >> 8 & 255, n & 255])
-const u32 = n => new Uint8Array([n >>> 24, n >> 16 & 255, n >> 8 & 255, n & 255])
-const str = s => utf8.encode(s)
-const zeros = n => new Uint8Array(n)
-const box = (type, ...parts) => { const body = cat(parts); return cat([u32(body.length + 8), typeof type === 'number' ? u32(type) : str(type), body]) }
-const full = (type, flags, ...parts) => box(type, u32(flags), ...parts) // version 0
-const matrix = cat([0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000].map(u32))
+// Decode to fully composited frames (GIF disposal applied), one ImageBitmap per frame.
+async function decodeGif(buf) {
+  const bad = () => new Error("That file isn't a GIF we can read.")
+  const head = new Uint8Array(buf, 0, Math.min(3, buf.byteLength))
+  if (String.fromCharCode(...head) !== 'GIF') throw bad()
+  let gif, raw
+  try { gif = parseGIF(buf); raw = decompressFrames(gif, true) } catch { throw bad() }
+  const gw = gif.lsd.width, gh = gif.lsd.height
+  if (!raw.length || !gw || !gh) throw bad()
 
-// MP4 (Android) or, with liveId, a QuickTime MOV carrying Apple's Live Photo metadata.
-// samples: H.264 chunks in presentation order (no B-frames), dur in ms.
-function mux(samples, avcC, w, h, liveId) {
-  const mov = !!liveId
-  const ftyp = mov ? box('ftyp', str('qt  '), u32(0), str('qt  ')) : box('ftyp', str('isom'), u32(512), str('isomiso2avc1mp41'))
-  const still = cat([u32(9), u32(1), u8(255)]) // mebx sample: local key 1 (still-image-time) = -1
-  const video = cat(samples.map(s => s.data))
-  const mdatStart = ftyp.length + 8
-  const dur = samples.reduce((n, s) => n + s.dur, 0)
-  const stts = []
-  for (const s of samples) { const last = stts.at(-1); if (last?.[1] === s.dur) last[0]++; else stts.push([1, s.dur]) }
-  const keys = samples.flatMap((s, i) => s.key ? [i + 1] : [])
-
-  const tkhd = (id, d, tw = 0, th = 0) => full('tkhd', 3, u32(0), u32(0), u32(id), u32(0), u32(d), zeros(16), matrix, u32(tw * 65536), u32(th * 65536))
-  const mdhd = d => full('mdhd', 0, u32(0), u32(0), u32(1000), u32(d), u16(0x55c4), u16(0))
-  const hdlr = type => full('hdlr', 0, mov ? str('mhlr') : u32(0), str(type), zeros(12), u8(0))
-  const dinf = box('dinf', full('dref', 0, u32(1), full('url ', 1)))
-
-  const videoTrak = box('trak', tkhd(1, dur, w, h), box('mdia', mdhd(dur), hdlr('vide'), box('minf', full('vmhd', 1, zeros(8)), dinf, box('stbl',
-    full('stsd', 0, u32(1), box('avc1', zeros(6), u16(1), zeros(16), u16(w), u16(h), u32(0x480000), u32(0x480000), u32(0), u16(1), zeros(32), u16(24), u16(0xffff), box('avcC', avcC))),
-    full('stts', 0, u32(stts.length), ...stts.flatMap(([c, d]) => [u32(c), u32(d)])),
-    full('stss', 0, u32(keys.length), ...keys.map(u32)),
-    full('stsz', 0, u32(0), u32(samples.length), ...samples.map(s => u32(s.data.length))),
-    full('stsc', 0, u32(1), u32(1), u32(samples.length), u32(1)),
-    full('stco', 0, u32(1), u32(mdatStart))))))
-
-  const apple = mov ? [
-    // Timed metadata track marking the still frame (t=0).
-    box('trak', tkhd(2, samples[0].dur), box('tref', box('cdsc', u32(1))), box('mdia', mdhd(samples[0].dur), hdlr('meta'), box('minf',
-      box('gmhd', full('gmin', 0, u16(0x40), u16(0x8000), u16(0x8000), u16(0x8000), u16(0), u16(0))), dinf, box('stbl',
-        full('stsd', 0, u32(1), box('mebx', zeros(6), u16(1), box('keys', box(1, box('keyd', str('mdta'), str('com.apple.quicktime.still-image-time')), box('dtyp', u32(0), u32(65)))))),
-        full('stts', 0, u32(1), u32(1), u32(samples[0].dur)),
-        full('stsc', 0, u32(1), u32(1), u32(1), u32(1)),
-        full('stsz', 0, u32(still.length), u32(1)),
-        full('stco', 0, u32(1), u32(mdatStart + video.length)))))),
-    // Movie-level content identifier; must match the JPEG's MakerNote.
-    box('meta', full('hdlr', 0, u32(0), str('mdta'), zeros(12), u8(0)),
-      full('keys', 0, u32(1), box('mdta', str('com.apple.quicktime.content.identifier'))),
-      box('ilst', box(1, box('data', u32(1), u32(0), str(liveId))))),
-  ] : []
-
-  const mvhd = full('mvhd', 0, u32(0), u32(0), u32(1000), u32(dur), u32(0x10000), u16(0x100), zeros(10), matrix, zeros(24), u32(mov ? 3 : 2))
-  return cat([ftyp, box('mdat', video, mov ? still : zeros(0)), box('moov', mvhd, videoTrak, ...apple)])
-}
-
-// --- JPEG metadata ---
-const segment = (marker, payload) => cat([u8(0xff), u8(marker), u16(payload.length + 2), payload])
-function withSegment(jpeg, seg) { // after SOI, and after JFIF APP0 if present
-  const at = jpeg[3] === 0xe0 ? 4 + (jpeg[4] << 8 | jpeg[5]) : 2
-  return cat([jpeg.subarray(0, at), seg, jpeg.subarray(at)])
-}
-
-// EXIF with an Apple MakerNote holding tag 0x11 (Live Photo content identifier).
-function appleExif(id) {
-  const note = cat([str('Apple iOS\0'), u16(1), str('MM'), u16(1), u16(0x11), u16(2), u32(id.length + 1), u32(32), u32(0), str(id + '\0')])
-  const tiff = cat([str('MM'), u16(42), u32(8),
-    u16(1), u16(0x8769), u16(4), u32(1), u32(26), u32(0), // IFD0 -> Exif IFD at 26
-    u16(1), u16(0x927c), u16(7), u32(note.length), u32(44), u32(0), // Exif IFD -> MakerNote at 44
-    note])
-  return segment(0xe1, cat([str('Exif\0\0'), tiff]))
-}
-
-// Google Motion Photo XMP (plus legacy MicroVideo fields). Readers count back from EOF:
-// videoLength = bytes from video start to EOF, padding = gap between JPEG end and video.
-function motionXmp(videoLength, padding) {
-  const xmp = `<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:GCamera="http://ns.google.com/photos/1.0/camera/" xmlns:Container="http://ns.google.com/photos/1.0/container/" xmlns:Item="http://ns.google.com/photos/1.0/container/item/" GCamera:MotionPhoto="1" GCamera:MotionPhotoVersion="1" GCamera:MotionPhotoPresentationTimestampUs="0" GCamera:MicroVideo="1" GCamera:MicroVideoVersion="1" GCamera:MicroVideoOffset="${videoLength}" GCamera:MicroVideoPresentationTimestampUs="0"><Container:Directory><rdf:Seq><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary" Item:Length="0" Item:Padding="${padding}"/></rdf:li><rdf:li rdf:parseType="Resource"><Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="${videoLength}" Item:Padding="0"/></rdf:li></rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>`
-  return segment(0xe1, cat([str('http://ns.adobe.com/xap/1.0/\0'), str(xmp)]))
-}
-
-// Samsung SEF: little-endian tagged records, then a SEFH directory, file ends with "SEFT".
-const le16 = n => new Uint8Array([n & 255, n >> 8 & 255])
-const le32 = n => new Uint8Array([n & 255, n >> 8 & 255, n >> 16 & 255, n >>> 24])
-const sefTag = (marker, name) => cat([le16(0), le16(marker), le32(name.length), str(name)])
-
-// One file read as a motion photo by Google-format readers (Pixel, Xiaomi, Windows) and Samsung:
-// JPEG+XMP | SEF "MotionPhoto_Data" header | MP4 | SEF version tag + directory
-function motionPhoto(jpeg, mp4) {
-  const head = sefTag(0x0a30, 'MotionPhoto_Data')
-  const version = cat([sefTag(0x0a31, 'MotionPhoto_Version'), str('mpv3')])
-  const dir = cat([str('SEFH'), le32(107), le32(2), // entry offsets count back from SEFH
-    le16(0), le16(0x0a30), le32(head.length + mp4.length + version.length), le32(head.length + mp4.length),
-    le16(0), le16(0x0a31), le32(version.length), le32(version.length)])
-  const tail = cat([version, dir, le32(dir.length), str('SEFT')])
-  return cat([withSegment(jpeg, motionXmp(mp4.length + tail.length, head.length)), head, mp4, tail])
-}
-
-// --- conversion ---
-async function pickConfig(width, height) {
-  for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42e028']) {
-    const config = { codec, width, height, bitrate: 8_000_000, framerate: 30, avc: { format: 'avc' } }
-    if ((await VideoEncoder.isConfigSupported(config)).supported) return config
-  }
-  throw new Error("This browser can't encode H.264 video.")
-}
-
-async function convert(buf) {
-  if (!('VideoEncoder' in window)) throw new Error("This browser can't encode video. Try Chrome, or Safari on iOS 16.4+.")
-  const gif = parseGIF(buf)
-  const frames = decompressFrames(gif, true)
-  if (!frames.length) throw new Error('No frames found in this GIF.')
-  const gw = gif.lsd.width, gh = gif.lsd.height, long = Math.max(gw, gh)
-  // ponytail: fixed 720-1440px long side keeps every size inside H.264 level 4.0
-  const scale = Math.min(1440 / long, Math.max(1, 720 / long))
-  const w = Math.round(gw * scale / 2) * 2, h = Math.round(gh * scale / 2) * 2
-
-  const chunks = []
-  let avcC, failed
-  const encoder = new VideoEncoder({
-    output(chunk, meta) {
-      const d = meta?.decoderConfig?.description
-      if (d) avcC = ArrayBuffer.isView(d) ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength).slice() : new Uint8Array(d)
-      const data = new Uint8Array(chunk.byteLength)
-      chunk.copyTo(data)
-      chunks.push({ data, key: chunk.type === 'key', ts: chunk.timestamp })
-    },
-    error(e) { failed = e },
-  })
-  encoder.configure(await pickConfig(w, h))
-
-  const comp = new OffscreenCanvas(gw, gh), cctx = comp.getContext('2d')
-  const patch = new OffscreenCanvas(1, 1), pctx = patch.getContext('2d')
-  const out = document.createElement('canvas'), octx = out.getContext('2d')
-  out.width = w; out.height = h
-  let ms = 0, still
-  for (const [i, f] of frames.entries()) {
+  const comp = document.createElement('canvas'), cctx = comp.getContext('2d', { willReadFrequently: true })
+  const patch = document.createElement('canvas'), pctx = patch.getContext('2d')
+  comp.width = gw; comp.height = gh
+  const frames = []
+  for (const f of raw) {
     const { left, top, width, height } = f.dims
     const saved = f.disposalType === 3 && cctx.getImageData(0, 0, gw, gh)
     patch.width = width; patch.height = height
     pctx.putImageData(new ImageData(f.patch, width, height), 0, 0)
     cctx.drawImage(patch, left, top)
-
-    octx.fillStyle = '#fff' // GIF transparency -> white
-    octx.fillRect(0, 0, w, h)
-    octx.drawImage(comp, 0, 0, w, h)
-    if (i === 0) still = new Uint8Array(await (await new Promise(r => out.toBlob(r, 'image/jpeg', 0.92))).arrayBuffer())
-    const delay = f.delay >= 20 ? f.delay : 100 // browsers play tiny delays at 100ms
-    const frame = new VideoFrame(out, { timestamp: ms * 1000, duration: delay * 1000 })
-    encoder.encode(frame, { keyFrame: i % 30 === 0 })
-    frame.close()
-    ms += delay
-    while (encoder.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 5))
-    status(`Converting… ${i + 1}/${frames.length}`)
-
+    frames.push({ bitmap: await createImageBitmap(comp), delay: frameDelay(f.delay) })
     if (f.disposalType === 2) cctx.clearRect(left, top, width, height)
     else if (saved) cctx.putImageData(saved, 0, 0)
   }
-  await encoder.flush()
-  encoder.close()
-  if (failed) throw failed
-  if (chunks.some((c, i) => i && c.ts <= chunks[i - 1].ts)) throw new Error('Encoder reordered frames, not supported yet.')
-  const samples = chunks.map((c, i) => ({ ...c, dur: ((chunks[i + 1]?.ts ?? ms * 1000) - c.ts) / 1000 }))
-
-  const id = crypto.randomUUID().toUpperCase()
-  const mp4 = mux(samples, avcC, w, h)
-  return {
-    jpg: withSegment(still, appleExif(id)),
-    mov: mux(samples, avcC, w, h, id),
-    motion: motionPhoto(still, mp4),
-    mp4,
-  }
+  return { gw, gh, frames }
 }
 
-function show(r, name) {
-  const base = name.replace(/\.gif$/i, '') || 'live'
-  const files = {
-    jpg: new File([r.jpg], base + '.JPG', { type: 'image/jpeg' }),
-    mov: new File([r.mov], base + '.MOV', { type: 'video/quicktime' }),
-    motion: new File([r.motion], base + '.MP.jpg', { type: 'image/jpeg' }),
-  }
-  for (const [k, f] of Object.entries(files)) { $(k).href = URL.createObjectURL(f); $(k).download = f.name }
-  $('preview').src = URL.createObjectURL(new Blob([r.mp4], { type: 'video/mp4' }))
-  const pair = [files.jpg, files.mov]
-  // ponytail: vendor check because Chromium's canShare() says yes, then share() rejects .MOV
-  // (not on its file-type allowlist). Only Apple WebKit (Safari, every iOS browser) can share the pair.
-  $('share').hidden = navigator.vendor !== 'Apple Computer, Inc.' || !navigator.canShare?.({ files: pair })
-  $('share').onclick = () => navigator.share({ files: pair }).catch(e => e.name !== 'AbortError' && status('Share failed: ' + e.message))
-  $('out').hidden = false
-  status('Done.')
+// Compose one 1080x1920 frame: blurred, darkened GIF as filler, sharp GIF clipped to the strip.
+const tiny = document.createElement('canvas'), tctx = tiny.getContext('2d')
+tiny.width = 27; tiny.height = 48
+function drawPost(ctx, bitmap, gw, gh, view) {
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, OUT_W, OUT_H)
+  const s = Math.max(tiny.width / gw, tiny.height / gh)
+  tctx.clearRect(0, 0, tiny.width, tiny.height)
+  tctx.drawImage(bitmap, (tiny.width - gw * s) / 2, (tiny.height - gh * s) / 2, gw * s, gh * s)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(tiny, 0, 0, OUT_W, OUT_H) // upscaling a tiny copy is the blur; works in every browser
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'
+  ctx.fillRect(0, 0, OUT_W, OUT_H)
+  const r = placeGif(gw, gh, view)
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(0, STRIP.y, OUT_W, STRIP.h)
+  ctx.clip()
+  ctx.drawImage(bitmap, r.x, r.y, r.w, r.h)
+  ctx.restore()
 }
+
+// --- previews ---
+const post = document.createElement('canvas'), postCtx = post.getContext('2d')
+post.width = OUT_W; post.height = OUT_H
+const editor = $('editor'), ectx = editor.getContext('2d', { willReadFrequently: true })
+const previews = PHONES.map(({ w, label }) => {
+  const fig = document.createElement('figure')
+  fig.style.maxWidth = `${w}px` // roughly true size on a computer (1 CSS px ~ 1 dp)
+  const canvas = document.createElement('canvas')
+  canvas.className = 'preview'
+  canvas.width = w * 2; canvas.height = BANNER_DP * 2
+  canvas.style.aspectRatio = `${w} / ${BANNER_DP}`
+  canvas.getContext('2d', { willReadFrequently: true })
+  const cap = document.createElement('figcaption')
+  cap.textContent = `${label} · ${w}`
+  fig.append(canvas, cap)
+  $('previews').append(fig)
+  return { canvas, slice: bannerSlice(w) }
+})
+
+function render(bitmap) {
+  const { gw, gh } = state.gif
+  drawPost(postCtx, bitmap, gw, gh, state.view)
+  ectx.drawImage(post, 0, 0, editor.width, editor.height)
+  const k = editor.height / OUT_H
+  ectx.strokeStyle = '#fff'
+  ectx.lineWidth = 2
+  ectx.setLineDash([])
+  ectx.strokeRect(1, STRIP.y * k, editor.width - 2, STRIP.h * k)
+  ectx.setLineDash([8, 6])
+  ectx.strokeRect(1, SAFE.y * k, editor.width - 2, SAFE.h * k)
+  for (const p of previews) p.canvas.getContext('2d').drawImage(post, 0, p.slice.y, OUT_W, p.slice.h, 0, 0, p.canvas.width, p.canvas.height)
+}
+
+let start = performance.now(), shown = -1, dirty = false
+function tick(now) {
+  requestAnimationFrame(tick)
+  const gif = state.gif
+  if (!gif) return
+  const total = gif.frames.reduce((n, f) => n + f.delay, 0)
+  let t = (now - start) % total, i = 0
+  while (t >= gif.frames[i].delay) t -= gif.frames[i++].delay
+  if (i === shown && !dirty) return
+  shown = i; dirty = false
+  render(gif.frames[i].bitmap)
+}
+requestAnimationFrame(tick)
+
+// --- editing ---
+function setView(v) {
+  const { gw, gh } = state.gif
+  state.view = clampView(v, gw, gh)
+  const { fit, max } = scaleRange(gw, gh)
+  $('zoom').value = Math.round(1000 * Math.log(state.view.scale / fit) / Math.log(max / fit))
+  dirty = true
+}
+$('zoom').oninput = () => {
+  const { fit, max } = scaleRange(state.gif.gw, state.gif.gh)
+  setView({ ...state.view, scale: fit * (max / fit) ** ($('zoom').value / 1000) })
+}
+$('fit').onclick = () => setView({ ...state.view, scale: scaleRange(state.gif.gw, state.gif.gh).fit })
+$('fill').onclick = () => setView({ ...state.view, scale: scaleRange(state.gif.gw, state.gif.gh).fill })
+
+let drag = null
+editor.onpointerdown = e => { if (state.gif) { drag = { x: e.clientX, y: e.clientY }; editor.setPointerCapture(e.pointerId) } }
+editor.onpointermove = e => {
+  if (!drag) return
+  const k = OUT_W / editor.clientWidth // screen px -> output px
+  setView({ ...state.view, cx: state.view.cx + (e.clientX - drag.x) * k, cy: state.view.cy + (e.clientY - drag.y) * k })
+  drag = { x: e.clientX, y: e.clientY }
+}
+editor.onpointerup = editor.onpointercancel = () => { drag = null }
 
 $('pick').onchange = async () => {
   const file = $('pick').files[0]
   if (!file) return
-  $('out').hidden = true
   try {
-    show(await convert(await file.arrayBuffer()), file.name)
+    const gif = await decodeGif(await file.arrayBuffer())
+    state.gif?.frames.forEach(f => f.bitmap.close())
+    state.gif = gif
+    setView(defaultView(gif.gw, gif.gh))
+    start = performance.now(); shown = -1
+    $('work').hidden = false
+    status(`${file.name}: drag the GIF to position it, use the slider to zoom.`)
   } catch (e) {
     console.error(e)
-    status('Error: ' + e.message)
+    status(`${file.name}: ${e.message}`)
   }
 }
 </script>
