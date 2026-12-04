@@ -179,18 +179,20 @@ const UNSUPPORTED = "This video's format isn't supported in this browser. Try Sa
 const SLICE = 16
 let mediabunny
 const loadMediabunny = () => mediabunny ??= import('https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm').catch(e => { mediabunny = null; throw e })
+const DAMAGED = 'This video is damaged or incomplete. Try another file.'
 
 async function openVideo(blob, name) {
-  const mb = await loadMediabunny()
+  const mb = await loadMediabunny().catch(e => { console.error(e); throw new Error("Couldn't load the video tools. Check your connection and try again.") })
   const input = new mb.Input({ formats: mb.ALL_FORMATS, source: new mb.BlobSource(blob) })
   try {
     // Anything Mediabunny can't make sense of (other files, HEIC photos it takes for MP4s, truncated videos) gets plain copy.
-    const track = await input.getPrimaryVideoTrack().catch(e => { throw new Error('Choose a GIF or a video.', { cause: e }) })
-    if (!track) throw new Error('That file has no video.')
+    const track = await input.getPrimaryVideoTrack().catch(e => { console.warn(e); throw new Error('Choose a GIF or a video.', { cause: e }) })
+    // No video track and no audio track either: a recognised container with nothing in it, e.g. a download cut off before its data.
+    if (!track) throw new Error(await input.getPrimaryAudioTrack().catch(() => null) ? 'That file has no video.' : DAMAGED)
     if (!await track.canDecode()) throw new Error(UNSUPPORTED)
     const width = await track.getDisplayWidth(), height = await track.getDisplayHeight() // rotation applied
     const first = await track.getFirstTimestamp(), duration = await track.computeDuration() - first
-    if (!(duration > 0)) throw new Error('That file has no video.')
+    if (!(duration > 0)) throw new Error(DAMAGED)
     const scale = Math.min(1, 1920 / Math.max(width, height)), w = Math.round(width * scale), h = Math.round(height * scale)
     const at = t => first + t + 1e-6 // steps count from the first frame; the nudge stops float error picking the frame before
     return {
@@ -344,7 +346,7 @@ async function run(source, steps, signal) {
     }
   })().catch(e => {
     console.error(e)
-    if (!signal.aborted && state.source === source) status(`${source.name}: This video is damaged or incomplete. Try another file.`)
+    if (!signal.aborted && state.source === source) status(`${source.name}: ${DAMAGED}`)
   })
 
   for (let i = 0, due = performance.now(); ; i = (i + 1) % steps.length) {
@@ -431,6 +433,7 @@ $('export').onclick = async () => {
   hideResult()
   lock(true)
   player?.abort() // pause the preview while exporting
+  previewer?.abort()
   try {
     const { source, sel, speed, bounce, view } = state
     const blob = await exportVideo(source, source.steps(sel, speed, bounce), view, (done, n) => status(`Making video… ${done}/${n}`))

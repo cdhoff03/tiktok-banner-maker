@@ -70,7 +70,7 @@ test('trim sliders: rounded values, valuetext, Up/Down keys, group role', async 
 })
 
 test('a video that opens but will not decode says so', async ({ page }) => {
-  const errs = []; page.on('pageerror', e => errs.push(e)); page.on('console', m => console.log('CON', m.text()))
+  const errs = []; page.on('pageerror', e => errs.push(e))
   await load(page, 'cut.mp4')
   await expect(page.locator('#status')).toHaveText('cut.mp4: This video is damaged or incomplete. Try another file.', { timeout: 10000 })
   expect(errs).toEqual([])

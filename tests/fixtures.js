@@ -55,4 +55,9 @@ export default function setup() {
     buf.fill(0, buf.length * 0.35 | 0, buf.length * 0.85 | 0)
     writeFileSync(DIR + 'cut.mp4', buf)
   }
+  // cutoff.mp4: clip.mp4 with moov at the front, then only the first half of the file (a download that stopped)
+  if (!existsSync(DIR + 'cutoff.mp4')) {
+    const buf = readFileSync(DIR + 'fast.tmp.mp4')
+    writeFileSync(DIR + 'cutoff.mp4', buf.subarray(0, buf.length >> 1))
+  }
 }

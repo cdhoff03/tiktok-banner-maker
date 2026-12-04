@@ -115,6 +115,7 @@ test('GIF users never load Mediabunny', async ({ page }) => {
 test("rapid control changes don't break video preview", async ({ page }) => {
   const errors = []
   page.on('pageerror', e => errors.push(e))
+  page.on('console', m => m.type() === 'error' && errors.push(m.text()))
   await load(page, 'clip.mp4')
   await page.evaluate(async () => { // 12 speed clicks and 6 loop toggles in about 1 s
     const speeds = [...document.querySelectorAll('[data-speed]')], [normal, bounce] = document.querySelectorAll('[name=loop]')
@@ -146,4 +147,41 @@ test('releasing Where restarts the player, even back where it started', async ({
   const before = await x()
   await page.waitForTimeout(1000)
   expect(await x()).toBeGreaterThan(before)
+})
+
+const MB = 'https://cdn.jsdelivr.net/npm/mediabunny@1.66.5/+esm*'
+const TOOLS = "Couldn't load the video tools. Check your connection and try again."
+
+test('video tools fail to download: plain message', async ({ page }) => {
+  await page.route(MB, r => r.abort())
+  await page.setInputFiles('#pick', DIR + 'clip.mp4')
+  await expect(page.locator('#status')).toHaveText(`clip.mp4: ${TOOLS}`)
+})
+
+test('video tools retry after a failed download', async ({ page }) => {
+  await page.route(MB, r => r.abort())
+  await page.setInputFiles('#pick', DIR + 'clip.mp4')
+  await expect(page.locator('#status')).toHaveText(`clip.mp4: ${TOOLS}`)
+  await page.unroute(MB)
+  await page.setInputFiles('#pick', []) // the same file again would not fire a change
+  await page.setInputFiles('#pick', DIR + 'clip.mp4')
+  await expect(page.locator('#status')).toContainText('clip.mp4: drag the video')
+})
+
+test('cut-off faststart download says damaged', async ({ page }) => {
+  await page.setInputFiles('#pick', DIR + 'cutoff.mp4')
+  await expect(page.locator('#status')).toHaveText('cutoff.mp4: This video is damaged or incomplete. Try another file.', { timeout: 10000 })
+})
+
+test('bounce across a keyframe seam', async ({ page }) => {
+  await load(page, 'counter.mp4')
+  await page.check('[name=loop][value=bounce]')
+  const f = out('seam')
+  await exportVideo(page, f)
+  expect(probe(f).frames).toBe(118)
+  const g = grayAt(f, 540, 960)
+  for (let i = 1; i < 60; i++) expect(g[i]).toBeGreaterThan(g[i - 1] - 8)
+  expect(g[59]).toBeGreaterThan(g[0] + 100)
+  for (let i = 61; i < 118; i++) expect(g[i]).toBeLessThan(g[i - 1] + 8)
+  expect(g[117]).toBeLessThan(g[59] - 100)
 })

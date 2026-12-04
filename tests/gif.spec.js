@@ -303,6 +303,7 @@ test('where slider is disabled during export', async ({ page }) => {
 test('restart while playing keeps animating', async ({ page }) => {
   const errors = []
   page.on('pageerror', e => errors.push(e))
+  page.on('console', m => m.type() === 'error' && errors.push(m.text()))
   await load(page, 'test.gif')
   for (const s of ['0.5', '2', '1.5', '1']) { await page.click(`[data-speed="${s}"]`); await page.check('[name=loop][value=bounce]'); await page.check('[name=loop][value=normal]') }
   const snap = () => page.locator('#editor').evaluate(c => c.toDataURL())
