@@ -128,8 +128,12 @@ test('controls locked during export', async ({ page }) => {
   await drag(page, -200, 0)
   await expect(page.locator('#download')).toBeVisible({ timeout: 120_000 })
   for (const id of ['#pick', '#zoom', '#fit', '#fill']) await expect(page.locator(id)).toBeEnabled()
-  // the editor doesn't redraw while exporting, so compare after
-  await expect.poll(async () => Math.max(...(await px(page, '#editor', 0.75, 0.5)).slice(0, 3).map((v, i) => Math.abs(v - before[i])))).toBeLessThanOrEqual(10)
+  // The editor doesn't redraw while exporting. Paint a sentinel on the probed pixel and wait for the
+  // render loop to overwrite it, so the comparison is against a fresh frame, not a stale canvas.
+  await page.locator('#editor').evaluate(c => { const x = c.getContext('2d'); x.fillStyle = '#f0f'; x.fillRect(Math.floor(c.width * 0.75) - 2, Math.floor(c.height * 0.5) - 2, 5, 5) })
+  await expect.poll(async () => (await px(page, '#editor', 0.75, 0.5)).join()).not.toBe('255,0,255,255')
+  const after = await px(page, '#editor', 0.75, 0.5)
+  for (let i = 0; i < 3; i++) expect(Math.abs(after[i] - before[i])).toBeLessThanOrEqual(10)
 })
 
 test('oversized GIF refused', async ({ page }) => {
